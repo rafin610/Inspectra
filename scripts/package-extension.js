@@ -57,7 +57,20 @@ if (manifest.background?.service_worker) {
   }
 }
 
-// 5. Check content scripts
+// 5. The scanner is injected with chrome.scripting.executeScript as a
+// classic script, so it must not depend on ES module imports or exports.
+const scannerPath = path.join(distDir, 'content/scanner.js');
+if (!fs.existsSync(scannerPath)) {
+  console.error('Error: Content scanner not found at dist/content/scanner.js');
+  process.exit(1);
+}
+const scannerSource = fs.readFileSync(scannerPath, 'utf8');
+if (/(^|\n)\s*(?:import|export)(?:\s|[{*'"A-Za-z_$])/m.test(scannerSource)) {
+  console.error('Error: content/scanner.js contains ES module syntax and cannot be injected as a classic script.');
+  process.exit(1);
+}
+
+// 6. Check content scripts
 if (manifest.content_scripts) {
   for (const cs of manifest.content_scripts) {
     for (const js of cs.js ?? []) {
@@ -70,20 +83,20 @@ if (manifest.content_scripts) {
   }
 }
 
-console.log('Manifest and bundle validation passed.');
+console.log('Manifest, service worker, and classic content-script validation passed.');
 
-// 6. Remove existing zip if any
+// 7. Remove existing zip if any
 if (fs.existsSync(zipFile)) {
   fs.unlinkSync(zipFile);
 }
 
-// 7. Create ZIP archive with manifest.json at ROOT
+// 8. Create ZIP archive with manifest.json at ROOT
 console.log('Creating production ZIP archive (inspectra-release.zip)...');
-execSync(`cd "${distDir}" && zip -r "${zipFile}" . -x "*.DS_Store" -x "__MACOSX/*" -x "*.map"`, {
+execSync(`cd "${distDir}" && zip -r "${zipFile}" . -x "*.DS_Store" -x "__MACOSX/*" -x "*.map" -x "icons/icon.svg" -x "icons/icon512.png" -x "icons/icon1024.png"`, {
   stdio: 'inherit',
 });
 
-// 8. Verify ZIP archive structure
+// 9. Verify ZIP archive structure
 console.log('Verifying ZIP archive structure...');
 const zipListing = execSync(`unzip -l "${zipFile}"`, { encoding: 'utf8' });
 console.log(zipListing);

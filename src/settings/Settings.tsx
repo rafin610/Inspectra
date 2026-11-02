@@ -246,7 +246,7 @@ function ProviderList({
       <label className="in-card flex cursor-pointer items-center justify-between rounded-xl px-3.5 py-2.5">
         <span className="in-body text-sm">
           Include screenshot
-          <span className="in-caption block text-xs">Attach a downscaled page image with the audit.</span>
+          <span className="in-caption block text-xs">Optional. A screenshot may show personal page content; inspect before enabling.</span>
         </span>
         <input
           type="checkbox"

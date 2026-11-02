@@ -67,6 +67,12 @@ function normIssue(raw: unknown, idx: number): AuditIssue | null {
     confidence,
     stateId: typeof r.stateId === 'string' ? r.stateId : undefined,
     triggeredBy: typeof r.triggeredBy === 'string' ? r.triggeredBy : undefined,
+    affectedUrls: Array.isArray(r.affectedUrls)
+      ? r.affectedUrls.filter((url): url is string => typeof url === 'string').slice(0, 20)
+      : undefined,
+    occurrenceCount: typeof r.occurrenceCount === 'number' && Number.isFinite(r.occurrenceCount)
+      ? Math.max(1, Math.min(100, Math.floor(r.occurrenceCount)))
+      : undefined,
   };
 }
 

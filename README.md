@@ -1,10 +1,8 @@
-# Inspectra — Frontend AI Auditor (V1)
+# Inspectra — Frontend AI Auditor (2.0)
 
-A production-quality Chrome Extension (Manifest V3) that scans the **rendered
-frontend** of the currently open website, identifies meaningful UI/UX and
-responsive problems, and generates **one comprehensive, copy-ready prompt**
-that another coding AI (Cursor, Claude Code, Gemini, ChatGPT, Copilot…) can
-use to fix them.
+A Manifest V3 Chrome extension that inspects rendered frontend evidence,
+optionally crawls same-origin routes, and generates evidence-based findings
+and coding prompts using the user's configured AI provider.
 
 > Frontend only. No backend auditing, no database, no security scanning,
 > no source-code analysis, no accounts.
@@ -12,9 +10,9 @@ use to fix them.
 ## Flow
 
 ```text
-Open a website → Open Inspectra → Scan Frontend
-  → structured evidence → AI analysis → categorized issues
-  → one Fix Prompt → Copy Prompt → paste into your coding AI
+Open a website → Open Inspectra → Quick / Deep / Custom Scan
+  → rendered-page evidence → consolidated AI findings
+  → report / coding prompt → copy or export
 ```
 
 ## Install (developer mode)
@@ -24,8 +22,8 @@ Open a website → Open Inspectra → Scan Frontend
 3. Open `chrome://extensions`, enable **Developer mode**
 4. **Load unpacked** → select the `dist/` folder
 5. Pin Inspectra, open any website, click the toolbar icon → **Open Auditor**
-6. In the side panel: **Settings** → pick Gemini or OpenAI → paste your
-   API key → **Save Settings** → **Scan Frontend**
+6. In Inspectra: **Settings** → select or add your provider → save, then run
+   a Quick, Deep, or Custom scan.
 
 ## Configuration
 
@@ -41,6 +39,28 @@ Open a website → Open Inspectra → Scan Frontend
 - Keys are stored only in `chrome.storage.local` on your device and sent
   directly to your configured endpoint. There is no backend.
 - V1 single-provider settings migrate automatically on first run.
+
+## Scan modes
+
+- **Quick:** inspects the active page at its current viewport.
+- **Deep:** follows rendered same-origin links with a five-page limit and
+  depth two by default. It excludes common logout, destructive, and payment
+  routes and reports discovered, scanned, skipped, and failed pages.
+- **Custom:** supports a same-origin start URL, page/depth limits, and optional
+  include/exclude URL patterns (`*` wildcard; one pattern per line or comma).
+  Inspection categories can be selected. Limits are capped at 10 pages and
+  depth five.
+- Crawl pages load in a temporary inactive tab. The user's active tab is not
+  navigated or resized. Redirects leaving the starting origin are rejected.
+- Responsive evidence records the actual viewport only. Inspectra does not
+  resize the browser or claim that unmeasured mobile/tablet sizes were tested.
+- Automated accessibility signals are advisory and do not establish WCAG
+  conformance. Keyboard and focus behavior still require manual review.
+- Interaction testing is a separate safe audit on the current page; route
+  crawls do not click controls or submit forms.
+- The scan queue lives in the open Inspectra UI context. Closing the panel
+  stops the scan and closes its temporary tab; a crawl is not recovered after
+  that context is closed.
 
 ## Project structure
 
@@ -66,18 +86,21 @@ src/
 - **Compact evidence, not HTML dumps.** At most ~220 visible, relevant
   elements with rects + a narrow computed-style subset + geometric signals
   (overflow, overlap, clipping, misalignment, contrast, tap targets…).
-  Passwords, emails, cookies, and tokens are never collected or sent.
+  Form values, cookies, and browser storage are not collected. Obvious email,
+  phone, bearer-token, and API-key patterns in text snippets are redacted
+  before AI analysis; page text can still contain personal information.
 - **Non-destructive scanning.** The page is never resized or mutated; the
   scanner waits for SPA stability via a short mutation-quiet window.
 - **Evidence-driven AI.** The system prompt forces structured JSON only,
   bans hallucinations, and separates *Actual Problem / Design Improvement /
   Potential Cleanup*. Malformed replies are parsed defensively (fences,
   prose wrappers) and validated item-by-item.
-- **Self-contained content script.** `content/scanner.js` is built as a
-  classic script with zero runtime imports (shared constants duplicated
-  locally by design) so it runs on every page.
-- **Screenshots are best-effort.** A downscaled JPEG is attached for both
-  providers (Gemini inline data / OpenAI image URL) when enabled.
+- **On-demand content scripts.** The toolbar action injects the overlay, and
+  the scanner is injected only after the user starts a scan. The bundled
+  scanner is a classic script with no runtime imports.
+- **Screenshots are optional.** New installs keep screenshots disabled.
+  Existing saved opt-in settings are preserved. A user-enabled screenshot is
+  attached to Quick Scan only and may contain visible page content.
 
 ## Restricted pages
 
@@ -88,12 +111,16 @@ extensions — the UI says so instead of hanging.
 
 | Command          | What it does                              |
 | ---------------- | ----------------------------------------- |
-| `npm run build`  | Typecheck + Vite build + copy manifest to `dist/` |
+| `npm run build`  | Typecheck + UI and standalone classic-scanner builds + copy manifest to `dist/` |
 | `npm run typecheck` | `tsc --noEmit`                         |
+| `npm test`       | URL normalization and crawl-safety tests |
+| `npm run package` | Build and create `inspectra-release.zip` |
 | `npm run dev`    | Vite dev server (UI preview only)         |
 
 ## Privacy
 
-- No passwords, cookies, auth tokens, or form values leave the page.
+- Form values, cookies, browser storage, and auth headers are not collected.
+- Structured evidence is sent only to the user's configured AI endpoint when
+  they start an audit; rendered snippets may still include personal content.
 - No scan history stored, no analytics, no remote servers.
 - The only network calls are the direct AI audit requests you trigger.

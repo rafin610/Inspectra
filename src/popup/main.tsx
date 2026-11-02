@@ -44,9 +44,7 @@ function Popup() {
   return (
     <div className="in-app w-72 p-4">
       <div className="flex items-center gap-2">
-        <div className="in-btn-primary flex h-8 w-8 items-center justify-center rounded-lg text-sm font-bold">
-          In
-        </div>
+        <img src="/icons/icon128.png" alt="" className="h-8 w-8 rounded-lg" />
         <div>
           <h1 className="in-title text-sm font-bold">Inspectra</h1>
           <p className="in-caption text-xs">Frontend AI Auditor</p>

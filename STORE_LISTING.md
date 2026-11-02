@@ -10,7 +10,7 @@ This document contains all verified metadata, descriptions, permissions justific
 | :--- | :--- | :--- |
 | **Extension Name** | `Inspectra — Frontend AI Auditor` | 31 chars (max 75) |
 | **Short Name** | `Inspectra` | 9 chars (max 12) |
-| **Version** | `1.0.0` | Matches manifest.json |
+| **Version** | `2.0.0` | Matches manifest.json |
 | **Primary Category** | `Developer Tools` | CWS standard category |
 | **Secondary Category** | `Workflow & Planning` | Optional secondary |
 | **Supported Language** | `English` | |
@@ -19,38 +19,38 @@ This document contains all verified metadata, descriptions, permissions justific
 
 ## 2. Short Description (Manifest Description)
 
-> Scan the rendered frontend, find meaningful UI/UX & responsive issues, and generate a copy-ready fix prompt for your coding AI.
+> Audit the current page or crawl same-origin routes for evidence-based frontend issues and AI coding prompts.
 
-*(Length: 128 characters — strictly under Chrome Web Store's 132-character manifest limit).*
+*(Length: 108 characters — strictly under Chrome Web Store's 132-character manifest limit).*
 
 ---
 
 ## 3. Detailed Store Listing Description
 
 ```markdown
-Inspectra is an autonomous frontend auditing assistant designed for modern web developers and designers. It analyzes the rendered frontend of your live website, identifies layout, responsive, contrast, and UX issues, and generates a single, copy-ready prompt tailored for your coding AI (Cursor, Claude Code, Gemini, ChatGPT, Copilot, or local models).
+Inspectra is a frontend auditing assistant for developers. It analyzes rendered DOM and computed-style evidence on the active page or crawls a bounded set of same-origin routes, then generates findings and coding prompts for your configured AI provider.
 
 Unlike traditional linters or code analyzers, Inspectra evaluates the actual rendered DOM in real time — detecting overflow, overlapping components, misaligned sibling elements, poor tap targets, and accessibility contrast gaps.
 
 Key Features:
 
-🤖 Autonomous Agent Exploration
-Launches an autonomous browser agent that explores your live application, testing tabs, dropdown menus, modals, and accordions to find hidden responsive and layout defects.
+🕸️ Bounded same-origin crawl
+Quick Scan inspects the current page. Deep Scan follows same-origin rendered links with a five-page limit and depth two. Custom Scan supports a start URL, limits, and include/exclude patterns. Logout, destructive, payment, and external routes are excluded. A temporary inactive tab is used; the active page is not navigated.
 
-⚡ Fast Single-Viewport Snapshot
-Run a quick, single-viewport audit on demand to capture immediate layout and visual feedback.
+📐 Honest viewport and accessibility evidence
+Responsive findings describe the actual viewport inspected; Inspectra does not claim unmeasured viewport sizes. Automated accessibility findings are advisory and do not certify WCAG conformance.
 
 🎯 Non-Destructive In-Page Overlay
 Inspectra floats unobtrusively inside your webpage. Minimize it to a compact button while testing, or close it anytime with zero leftover DOM traces.
 
-🔒 Zero Backend & Total Privacy (BYOK)
-Inspectra runs 100% locally in your browser. You bring your own API key (Google Gemini, OpenAI, OpenRouter, or custom local endpoints). Your keys and website data never touch any third-party intermediary servers.
+🔒 Direct BYOK provider requests
+Inspectra has no Inspectra-operated backend or analytics. When a user starts AI analysis, structured page evidence is sent directly to the provider configured in Settings. Obvious emails, phone numbers, bearer tokens, and API-key patterns are redacted from text snippets; this cannot guarantee all personal information is removed. Screenshots are off by default for new installs.
 
 📋 Copy-Ready AI Fix Prompt
 Instantly copy a meticulously structured, implementation-focused prompt that gives your coding assistant the exact context, selectors, root causes, and CSS fix recommendations needed to resolve findings.
 
 Privacy & Safety:
-- No passwords, cookies, or auth tokens are ever collected or sent.
+- Form values, cookies, browser storage, and auth headers are not collected. Short visible text snippets may include personal content; review the target page and provider privacy terms.
 - Form submissions and destructive actions are strictly blocked during autonomous exploration.
 - Zero analytics, zero tracking, zero remote scripts.
 ```
@@ -64,7 +64,7 @@ Privacy & Safety:
 | `storage` | Required to securely save user-configured AI provider settings (provider name, API format, endpoint URL, model selection, and API key) locally on the user's device via `chrome.storage.local`. No credentials leave the browser. |
 | `activeTab` | Required to access the active tab when the user clicks the Inspectra toolbar action or interacts with the overlay. |
 | `scripting` | Required to programmatically inject the floating UI overlay (`content/overlay.js`) and scanner (`content/scanner.js`) into open web tabs when invoked. |
-| `host_permissions` (`http://*/*`, `https://*/*`) | Required for three essential features: (1) injecting the frontend auditor into websites the user chooses to inspect, (2) transmitting structured audit prompts directly to user-configured AI endpoints (e.g. OpenAI, Google Gemini, OpenRouter, or local LLMs), and (3) capturing downscaled screenshots of audited viewports via `chrome.tabs.captureVisibleTab`. |
+| `host_permissions` (`http://*/*`, `https://*/*`) | Existing broad HTTP(S) access enables the content scanner on user-selected sites, navigation/inspection of same-origin routes in a temporary tab, and direct requests to user-configured AI endpoints. Screenshots are captured only for Quick Scan when explicitly enabled in Settings. |
 
 ---
 
@@ -79,9 +79,9 @@ When completing the **Privacy** tab in the Developer Dashboard, declare the foll
 - **Does the extension collect or transmit user data?**
   - **Yes, but strictly user-initiated to user-configured endpoints.**
 - **Select the data types handled:**
-  - ☑ **Website content:** The extension reads rendered DOM element tags, computed styles, and geometry from the page being audited. It transmits this structured evidence exclusively to the user's chosen AI API provider.
+  - ☑ **Website content:** The extension reads rendered DOM element tags, short text snippets, computed styles, and geometry from pages the user chooses to scan. It sends structured evidence to the selected AI provider.
   - ☐ **User activity / Browsing history:** NO.
-  - ☐ **Personally identifiable information:** NO.
+  - **Potential personal information:** visible text snippets are included for UI context and may contain personal content despite limited pattern-based redaction. Form values are not read.
   - ☐ **Authentication credentials / Financial info:** NO.
   - ☐ **Location info:** NO.
 
@@ -100,4 +100,4 @@ When completing the **Privacy** tab in the Developer Dashboard, declare the foll
   - `manifest.json` is located at the root of the ZIP.
   - Contains only production compiled assets.
   - No `node_modules`, `.git`, `.env`, or development files.
-  - Size: ~97 KB.
+  - Verify current size after running `npm run package`.

@@ -61,6 +61,9 @@ export function generateFixPrompt(
       if (issue.stateId) lines.push(`- Detected in State: ${issue.stateId}`);
       if (issue.triggeredBy) lines.push(`- Triggered By: ${issue.triggeredBy}`);
       if (issue.viewport) lines.push(`- Viewport: ${issue.viewport}`);
+      if (issue.affectedUrls?.length) {
+        lines.push(`- Affected routes (${issue.occurrenceCount ?? issue.affectedUrls.length} occurrences): ${issue.affectedUrls.join(', ')}`);
+      }
       lines.push(`- Affected Element: ${issue.element}`);
       if (issue.selector) lines.push(`- Verified DOM Selector: \`${issue.selector}\``);
       lines.push('');

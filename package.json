@@ -1,15 +1,16 @@
 {
   "name": "frontend-ai-auditor",
   "private": true,
-  "version": "1.0.0",
-  "description": "Inspectra — Frontend AI Auditor: scan rendered frontend, find meaningful UI/UX & responsive issues, generate a copy-ready fix prompt.",
+  "version": "2.0.0",
+  "description": "Inspectra — Frontend AI Auditor: inspect rendered pages, crawl same-origin routes, and create evidence-based coding prompts.",
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "build": "tsc --noEmit && vite build && node -e \"require('fs').copyFileSync('manifest.json','dist/manifest.json')\"",
+    "build": "tsc --noEmit && vite build && vite build --config vite.content.config.ts && node -e \"require('fs').copyFileSync('manifest.json','dist/manifest.json')\"",
     "build:extension": "npm run build",
     "package": "npm run build && node scripts/package-extension.js",
     "package:zip": "npm run package",
+    "test": "node --test",
     "preview": "vite preview",
     "typecheck": "tsc --noEmit"
   },

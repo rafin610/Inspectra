@@ -10,11 +10,14 @@ const MSG_PING = 'INSPECTRA_PING';
 const MSG_SET_ISSUE_MARKERS = 'INSPECTRA_SET_ISSUE_MARKERS';
 const MSG_CLEAR_ISSUE_MARKERS = 'INSPECTRA_CLEAR_ISSUE_MARKERS';
 const MSG_FOCUS_ISSUE = 'INSPECTRA_FOCUS_ISSUE';
+const MSG_SET_SCAN_INDICATOR = 'INSPECTRA_SET_SCAN_INDICATOR';
+const MSG_CLEAR_SCAN_INDICATOR = 'INSPECTRA_CLEAR_SCAN_INDICATOR';
 const MSG_ISSUE_MARKER_CLICK = 'INSPECTRA_ISSUE_MARKER_CLICK';
 const MSG_EXECUTE_BROWSER_ACTION = 'INSPECTRA_EXECUTE_BROWSER_ACTION';
 const MSG_GET_PAGE_OBSERVATION = 'INSPECTRA_GET_PAGE_OBSERVATION';
 const MSG_RESOLVE_TARGET = 'INSPECTRA_RESOLVE_TARGET';
-import type { ActionTarget, BrowserAction, PageInfo, ScanResponse, WebsiteAnalysis } from '../shared/types';
+import type { ActionTarget, BrowserAction, PageInfo, PerformanceSummary, ScanResponse, WebsiteAnalysis } from '../shared/types';
+import { sanitizeReportedUrl } from '../crawl/url-utils';
 import { executeBrowserAction, getCompactPageObservation, resolveTarget } from './browser-executor';
 import { collectElements, detectFramework } from './dom-scanner';
 import { analyzeLayout } from './layout-scanner';
@@ -91,7 +94,7 @@ function collectPageInfo(): PageInfo {
   }
   const overflowPx = Math.max(0, scrollWidth - window.innerWidth);
   return {
-    url: location.href.split('#')[0].slice(0, 300),
+    url: sanitizeReportedUrl(location.href),
     title: document.title.slice(0, 200),
     viewportWidth: window.innerWidth,
     viewportHeight: window.innerHeight,
@@ -103,6 +106,47 @@ function collectPageInfo(): PageInfo {
     framework: fw.name,
     frameworkConfidence: fw.confidence,
   };
+}
+
+function discoverLinks(): string[] {
+  const links = new Set<string>();
+  for (const anchor of Array.from(document.querySelectorAll('a[href]'))) {
+    if (links.size >= 300) break;
+    try {
+      const url = new URL((anchor as HTMLAnchorElement).href, location.href);
+      if (!['http:', 'https:'].includes(url.protocol)) continue;
+      url.hash = '';
+      links.add(url.href);
+    } catch {
+      continue;
+    }
+  }
+  return [...links];
+}
+
+function collectPerformanceSummary(): PerformanceSummary {
+  try {
+    const resources = performance.getEntriesByType('resource').slice(0, 300) as PerformanceResourceTiming[];
+    return resources.reduce<PerformanceSummary>((summary, resource) => {
+      summary.sampledResources += 1;
+      if (resource.transferSize > 0) summary.knownTransferBytes += resource.transferSize;
+      else summary.resourcesWithoutTransferSize += 1;
+      if (resource.duration > 1000) summary.resourcesOverOneSecond += 1;
+      return summary;
+    }, {
+      sampledResources: 0,
+      knownTransferBytes: 0,
+      resourcesOverOneSecond: 0,
+      resourcesWithoutTransferSize: 0,
+    });
+  } catch {
+    return {
+      sampledResources: 0,
+      knownTransferBytes: 0,
+      resourcesOverOneSecond: 0,
+      resourcesWithoutTransferSize: 0,
+    };
+  }
 }
 
 async function runScan(): Promise<WebsiteAnalysis> {
@@ -121,6 +165,7 @@ async function runScan(): Promise<WebsiteAnalysis> {
     visual: summarizeVisuals(elements),
     clutter: detectClutter(elements),
     collectedAt: new Date().toISOString(),
+    performance: collectPerformanceSummary(),
   };
 }
 
@@ -140,11 +185,40 @@ interface MarkerEntry {
 }
 
 const MARKER_HOST_ID = 'inspectra-issue-marker-layer';
+const SCAN_INDICATOR_ID = 'inspectra-scan-indicator';
 let markerHost: HTMLElement | null = null;
 let markerEntries: MarkerEntry[] = [];
 let markerResizeObserver: ResizeObserver | null = null;
 let markerMutationObserver: MutationObserver | null = null;
 let markerFrame = 0;
+
+function showScanIndicator(label: string): void {
+  let indicator = document.getElementById(SCAN_INDICATOR_ID);
+  if (!indicator) {
+    indicator = document.createElement('div');
+    indicator.id = SCAN_INDICATOR_ID;
+    indicator.setAttribute('aria-hidden', 'true');
+    indicator.dataset.inspectraScanIndicator = 'true';
+    Object.assign(indicator.style, {
+      all: 'initial',
+      position: 'fixed',
+      inset: '4px',
+      zIndex: '2147483646',
+      border: '2px solid rgba(239, 68, 82, 0.82)',
+      borderRadius: '8px',
+      boxShadow: '0 0 0 2px rgba(239, 68, 82, 0.12), inset 0 0 22px rgba(239, 68, 82, 0.08)',
+      boxSizing: 'border-box',
+      pointerEvents: 'none',
+      userSelect: 'none',
+    });
+    document.documentElement.appendChild(indicator);
+  }
+  indicator.setAttribute('title', label.slice(0, 300));
+}
+
+function clearScanIndicator(): void {
+  document.getElementById(SCAN_INDICATOR_ID)?.remove();
+}
 
 function clearMarkers(): void {
   if (markerFrame) cancelAnimationFrame(markerFrame);
@@ -304,7 +378,7 @@ function focusIssue(selector: string): void {
 }
 
 chrome.runtime.onMessage.addListener(
-  (msg: { type?: string; issues?: unknown; selector?: unknown }, _sender, sendResponse) => {
+  (msg: { type?: string; issues?: unknown; selector?: unknown; label?: unknown }, _sender, sendResponse) => {
   if (msg?.type === MSG_PING) {
     sendResponse({ ok: true, ready: true });
     return true;
@@ -312,7 +386,7 @@ chrome.runtime.onMessage.addListener(
   if (msg?.type === MSG_SCAN_FRONTEND) {
     runScan()
       .then((analysis) => {
-        const res: ScanResponse = { ok: true, analysis };
+        const res: ScanResponse = { ok: true, analysis, discoveredLinks: discoverLinks() };
         sendResponse(res);
       })
       .catch((err) => {
@@ -331,6 +405,16 @@ chrome.runtime.onMessage.addListener(
   }
   if (msg?.type === MSG_CLEAR_ISSUE_MARKERS) {
     clearMarkers();
+    sendResponse({ ok: true });
+    return true;
+  }
+  if (msg?.type === MSG_SET_SCAN_INDICATOR) {
+    showScanIndicator(typeof msg.label === 'string' ? msg.label : 'Inspectra is scanning this page');
+    sendResponse({ ok: true });
+    return true;
+  }
+  if (msg?.type === MSG_CLEAR_SCAN_INDICATOR) {
+    clearScanIndicator();
     sendResponse({ ok: true });
     return true;
   }

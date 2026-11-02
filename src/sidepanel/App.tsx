@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import Settings from '../settings/Settings';
 import type { AuditIssue, ExplorationStep, IssueCategory, IssueSeverity, StateRecord } from '../shared/types';
 import AgentExploringView from './components/AgentExploringView';
@@ -6,8 +6,10 @@ import IssueCard from './components/IssueCard';
 import ProgressSteps from './components/ProgressSteps';
 import PromptView from './components/PromptView';
 import { SEVERITY_DOT, SEVERITY_STYLE, severityLabel } from './components/severity';
-import { useScan, type AIStatus, type ScanError } from './hooks/useScan';
+import { useScan, type AIStatus, type CrawlProgress, type ScanError, type SiteScanOptions } from './hooks/useScan';
+import type { CrawlSummary } from '../shared/types';
 import { MSG_CLOSE_OVERLAY, MSG_MINIMIZE_OVERLAY } from '../shared/messages';
+import { sanitizeReportedUrl } from '../crawl/url-utils';
 
 type View = 'main' | 'settings';
 
@@ -68,25 +70,45 @@ const CATEGORY_FILTERS: ('all' | IssueCategory)[] = [
   'cleanup',
 ];
 
+const CUSTOM_CATEGORY_GROUPS: Array<{ label: string; categories: IssueCategory[] }> = [
+  { label: 'Layout', categories: ['layout', 'spacing'] },
+  { label: 'Responsive', categories: ['responsive'] },
+  { label: 'Accessibility', categories: ['accessibility', 'contrast'] },
+  { label: 'Typography', categories: ['typography'] },
+  { label: 'Visual consistency', categories: ['visual', 'color'] },
+  { label: 'UI/UX', categories: ['ux', 'components', 'content', 'cleanup'] },
+  { label: 'Functionality', categories: ['interaction'] },
+  { label: 'Performance indicators', categories: ['performance'] },
+];
+const ALL_AUDIT_CATEGORIES = CUSTOM_CATEGORY_GROUPS.flatMap((group) => group.categories);
+
 export default function App() {
   const [view, setView] = useState<View>('main');
   const [filter, setFilter] = useState<(typeof FILTERS)[number]>('all');
   const [selectedIssueId, setSelectedIssueId] = useState<string | null>(null);
-
+  const [showResults, setShowResults] = useState(false);
+  const resultsHistoryEntry = useRef(false);
 
   const {
     stage,
     domain,
+    pageUrl,
     scannable,
     aiStatus,
     outcome,
     error,
     agentProgress,
+    crawlProgress,
     startAgentAudit,
     pauseAgent,
     resumeAgent,
     stopAgent,
     runQuickScan,
+    startSiteScan,
+    pauseSiteScan,
+    resumeSiteScan,
+    stopSiteScan,
+    retryLastScan,
     reset,
     refreshTab,
     switchActive,
@@ -97,6 +119,51 @@ export default function App() {
   useEffect(() => {
     refreshTab();
   }, [refreshTab]);
+
+  const clearResultView = useCallback(() => {
+    setShowResults(false);
+    setFilter('all');
+    setSelectedIssueId(null);
+  }, []);
+
+  const startNewScan = useCallback(() => {
+    resultsHistoryEntry.current = false;
+    window.history.replaceState(null, '', window.location.href);
+    clearResultView();
+    reset();
+  }, [clearResultView, reset]);
+
+  const returnToHome = useCallback(() => {
+    if (resultsHistoryEntry.current) {
+      window.history.back();
+      return;
+    }
+    clearResultView();
+  }, [clearResultView]);
+
+  useEffect(() => {
+    if (stage === 'done' && !resultsHistoryEntry.current) {
+      window.history.pushState({ inspectraResults: true }, '', window.location.href);
+      resultsHistoryEntry.current = true;
+      setShowResults(true);
+    }
+  }, [stage]);
+
+  useEffect(() => {
+    const handlePopState = (event: PopStateEvent) => {
+      if (event.state?.inspectraResults === true) {
+        resultsHistoryEntry.current = true;
+        setShowResults(true);
+        return;
+      }
+      if (resultsHistoryEntry.current) {
+        resultsHistoryEntry.current = false;
+        clearResultView();
+      }
+    };
+    window.addEventListener('popstate', handlePopState);
+    return () => window.removeEventListener('popstate', handlePopState);
+  }, [clearResultView]);
 
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
@@ -143,7 +210,8 @@ export default function App() {
     });
   }, [outcome, filter]);
 
-  const busy = ['reading', 'inspecting', 'layout', 'responsive', 'visual', 'analyzing', 'exploring'].includes(stage);
+  const busy = ['reading', 'inspecting', 'layout', 'responsive', 'visual', 'analyzing', 'exploring', 'crawling'].includes(stage);
+  const reportPageUrl = sanitizeReportedUrl(pageUrl);
 
   return (
     <div className="in-app flex min-h-screen flex-col">
@@ -151,9 +219,7 @@ export default function App() {
       <header className="in-header sticky top-0 z-10 px-4 py-3 backdrop-blur">
         <div className="flex items-center justify-between">
           <div className="flex items-center gap-2">
-            <div className="in-btn-primary flex h-8 w-8 items-center justify-center rounded-lg text-sm font-bold">
-              In
-            </div>
+            <img src="/icons/icon128.png" alt="" className="h-8 w-8 rounded-lg" />
             <div>
               <h1 className="in-title text-sm font-bold leading-tight">Inspectra</h1>
               <p className="in-caption text-[11px] leading-tight">Autonomous Frontend Audit Agent</p>
@@ -185,6 +251,23 @@ export default function App() {
             </button>
           </div>
         </div>
+        {showResults && stage === 'done' && (
+          <div className="mt-3 flex items-center justify-between gap-2">
+            <button
+              onClick={returnToHome}
+              className="in-btn-ghost flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium"
+              aria-label="Back to scan configuration"
+            >
+              <span aria-hidden="true">←</span> Back
+            </button>
+            <button
+              onClick={startNewScan}
+              className="in-btn-primary px-3 py-1.5 text-xs font-semibold"
+            >
+              New Scan
+            </button>
+          </div>
+        )}
         {domain && (
           <p className="in-caption mt-1.5 truncate text-xs">
             Target: <span className="in-body font-medium">{domain}</span>
@@ -197,13 +280,15 @@ export default function App() {
           <div className="in-card rounded-2xl p-4">
             <Settings onChanged={() => refreshTab()} />
           </div>
-        ) : stage === 'idle' ? (
+        ) : stage === 'idle' || (stage === 'done' && !showResults) ? (
           <IdleView
             domain={domain}
+            pageUrl={pageUrl}
             scannable={scannable}
             aiStatus={aiStatus}
-            onStartAgent={startAgentAudit}
-            onQuickScan={runQuickScan}
+            onStartAgent={() => { setShowResults(false); void startAgentAudit(); }}
+            onQuickScan={() => { setShowResults(false); runQuickScan(); }}
+            onStartSiteScan={(options) => { setShowResults(false); void startSiteScan(options); }}
             onSettings={() => setView('settings')}
             onSwitch={switchActive}
           />
@@ -214,9 +299,16 @@ export default function App() {
             onResume={resumeAgent}
             onStop={stopAgent}
           />
+        ) : stage === 'crawling' ? (
+          <CrawlProgressView
+            progress={crawlProgress}
+            onPause={pauseSiteScan}
+            onResume={resumeSiteScan}
+            onStop={stopSiteScan}
+          />
         ) : busy ? (
           <ProgressSteps stage={stage} />
-        ) : stage === 'done' && outcome ? (
+        ) : stage === 'done' && outcome && showResults ? (
           <ResultsView
             summary={outcome.audit.summary}
             overall={outcome.audit.overallAssessment}
@@ -229,18 +321,38 @@ export default function App() {
             totalIssues={outcome.audit.issues.length}
             cleanup={outcome.audit.potentialCleanup}
             prompt={outcome.fixPrompt}
+            pageUrl={reportPageUrl}
+            viewport={{ width: outcome.page.viewportWidth, height: outcome.page.viewportHeight }}
             selectedIssueId={selectedIssueId}
             statesVisited={outcome.statesVisited}
             timeline={outcome.timeline}
+            crawlSummary={outcome.crawlSummary}
+            onExport={() => {
+              const report = {
+                product: 'Inspectra',
+                generatedAt: new Date().toISOString(),
+                scan: outcome.crawlSummary ?? { mode: 'quick', url: outcome.page.url, viewport: `${outcome.page.viewportWidth}x${outcome.page.viewportHeight}` },
+                provider: { name: outcome.providerName, model: outcome.model },
+                summary: outcome.audit.summary,
+                overallAssessment: outcome.audit.overallAssessment,
+                issues: outcome.audit.issues,
+                potentialCleanup: outcome.audit.potentialCleanup,
+                codingPrompt: outcome.fixPrompt,
+              };
+              const href = URL.createObjectURL(new Blob([JSON.stringify(report, null, 2)], { type: 'application/json' }));
+              const link = document.createElement('a');
+              link.href = href;
+              link.download = `inspectra-audit-${new Date().toISOString().slice(0, 10)}.json`;
+              link.click();
+              window.setTimeout(() => URL.revokeObjectURL(href), 1000);
+            }}
             onFocusIssue={(issue) => {
               setSelectedIssueId(issue.id);
-              void focusIssue(issue);
+              if (!issue.affectedUrls?.length || issue.affectedUrls.includes(reportPageUrl)) void focusIssue(issue);
             }}
             onMarkerIssues={setIssueMarkers}
             onScanAgain={() => {
-              reset();
-              setFilter('all');
-              setSelectedIssueId(null);
+              startNewScan();
             }}
           />
         ) : (
@@ -249,7 +361,7 @@ export default function App() {
             scannable={scannable}
             onRetry={() => {
               reset();
-              startAgentAudit();
+              retryLastScan();
             }}
             onSettings={() => setView('settings')}
           />
@@ -271,24 +383,58 @@ export default function App() {
 
 function IdleView({
   domain,
+  pageUrl,
   scannable,
   aiStatus,
   onStartAgent,
   onQuickScan,
+  onStartSiteScan,
   onSettings,
   onSwitch,
 }: {
   domain: string;
+  pageUrl: string;
   scannable: boolean;
   aiStatus: AIStatus;
   onStartAgent: () => void;
   onQuickScan: () => void;
+  onStartSiteScan: (options: SiteScanOptions) => void;
   onSettings: () => void;
   onSwitch: (id: string) => void;
 }) {
+  const [mode, setMode] = useState<'quick' | 'deep' | 'custom'>('quick');
+  const [startUrl, setStartUrl] = useState(pageUrl);
+  const [maxPages, setMaxPages] = useState(5);
+  const [maxDepth, setMaxDepth] = useState(2);
+  const [includePatterns, setIncludePatterns] = useState('');
+  const [excludePatterns, setExcludePatterns] = useState('');
+  const [categories, setCategories] = useState<IssueCategory[]>(ALL_AUDIT_CATEGORIES);
+
+  useEffect(() => setStartUrl(pageUrl), [pageUrl]);
+
+  const launchSiteScan = (scanMode: 'deep' | 'custom') => onStartSiteScan({
+    mode: scanMode,
+    startUrl: scanMode === 'deep' ? pageUrl : startUrl || pageUrl,
+    maxPages: scanMode === 'deep' ? 5 : maxPages,
+    maxDepth: scanMode === 'deep' ? 2 : maxDepth,
+    includePatterns: scanMode === 'custom' ? includePatterns.split(/\n|,/).map((value) => value.trim()).filter(Boolean) : [],
+    excludePatterns: scanMode === 'custom' ? excludePatterns.split(/\n|,/).map((value) => value.trim()).filter(Boolean) : [],
+    categories: scanMode === 'custom' ? categories : ALL_AUDIT_CATEGORIES,
+  });
+
+  const toggleCategoryGroup = (group: IssueCategory[]) => {
+    setCategories((current) => {
+      const selected = group.every((category) => current.includes(category));
+      return selected
+        ? current.filter((category) => !group.includes(category))
+        : [...new Set([...current, ...group])];
+    });
+  };
+
   return (
     <div className="flex flex-col gap-3">
       <div className="in-card rounded-2xl p-5 text-center">
+        <img src="/icons/icon128.png" alt="" className="mx-auto mb-3 h-16 w-16 rounded-2xl" />
         <h2 className="in-title text-base font-bold">Frontend AI Auditor</h2>
         <p className="in-body mx-auto mt-1.5 max-w-xs text-[13px] leading-relaxed">
           Autonomous browser agent that explores, tests, and audits your live frontend, then generates a complete fix prompt.
@@ -324,23 +470,86 @@ function IdleView({
           </div>
         )}
 
-        {/* Primary Agent Action */}
+        <div className="mt-4 grid grid-cols-3 gap-1.5" role="tablist" aria-label="Scan mode">
+          {(['quick', 'deep', 'custom'] as const).map((scanMode) => (
+            <button
+              key={scanMode}
+              role="tab"
+              aria-selected={mode === scanMode}
+              onClick={() => setMode(scanMode)}
+              className={`rounded-lg px-2 py-2 text-xs font-semibold capitalize ${mode === scanMode ? 'in-filter-active' : 'in-filter-idle'}`}
+            >
+              {scanMode === 'quick' ? 'Quick' : scanMode === 'deep' ? 'Deep' : 'Custom'}
+            </button>
+          ))}
+        </div>
+
+        {mode === 'custom' && (
+          <div className="mt-3 flex flex-col gap-2 text-left">
+            <label className="in-label">
+              Starting URL
+              <input className="in-input mt-1" value={startUrl} onChange={(event) => setStartUrl(event.target.value)} />
+            </label>
+            <div className="grid grid-cols-2 gap-2">
+              <label className="in-label">
+                Maximum pages
+                <input className="in-input mt-1" type="number" min={1} max={10} value={maxPages} onChange={(event) => setMaxPages(Math.max(1, Math.min(10, Number(event.target.value) || 1)))} />
+              </label>
+              <label className="in-label">
+                Maximum depth
+                <input className="in-input mt-1" type="number" min={0} max={5} value={maxDepth} onChange={(event) => setMaxDepth(Math.max(0, Math.min(5, Number(event.target.value) || 0)))} />
+              </label>
+            </div>
+            <label className="in-label">
+              Include URL patterns (optional, * wildcard)
+              <textarea className="in-input mt-1 min-h-14" value={includePatterns} onChange={(event) => setIncludePatterns(event.target.value)} placeholder="*/docs/*" />
+            </label>
+            <label className="in-label">
+              Exclude URL patterns (optional, * wildcard)
+              <textarea className="in-input mt-1 min-h-14" value={excludePatterns} onChange={(event) => setExcludePatterns(event.target.value)} placeholder="*/blog/*" />
+            </label>
+            <fieldset>
+              <legend className="in-label mb-1">Inspection categories</legend>
+              <div className="grid grid-cols-2 gap-1">
+                {CUSTOM_CATEGORY_GROUPS.map((group) => {
+                  const checked = group.categories.every((category) => categories.includes(category));
+                  return (
+                    <label key={group.label} className="in-chip flex items-center gap-1.5 rounded-lg px-2 py-1.5 text-[10px]">
+                      <input type="checkbox" checked={checked} onChange={() => toggleCategoryGroup(group.categories)} />
+                      {group.label}
+                    </label>
+                  );
+                })}
+              </div>
+            </fieldset>
+            <p className="in-caption text-[11px]">Responsive checks use the current browser viewport. The scanner will not resize your window.</p>
+            <p className="in-caption text-[11px]">Interaction testing is a separate, current-page action and is not run during route crawling.</p>
+          </div>
+        )}
+
+        <button
+          onClick={() => {
+            if (mode === 'quick') onQuickScan();
+            else launchSiteScan(mode);
+          }}
+          disabled={!scannable || aiStatus.kind !== 'ready' || (mode === 'custom' && categories.length === 0)}
+          className="in-btn-primary mt-3 flex w-full items-center justify-center gap-2 px-4 py-3 text-sm"
+        >
+          {mode === 'quick' ? 'Run Quick Scan' : mode === 'deep' ? 'Start Deep Scan · up to 5 pages' : 'Start Custom Scan'}
+        </button>
+        {mode === 'custom' && categories.length === 0 && (
+          <p className="mt-1 text-xs text-[var(--in-warn)]">Select at least one inspection category.</p>
+        )}
+
+        {mode === 'deep' && (
+          <p className="in-caption mt-2 text-xs">Same-origin routes · max 5 pages · depth 2 · current viewport only</p>
+        )}
         <button
           onClick={onStartAgent}
           disabled={!scannable || aiStatus.kind !== 'ready'}
-          className="in-btn-primary mt-4 flex w-full items-center justify-center gap-2 px-4 py-3 text-sm"
-        >
-          <span>🤖</span>
-          <span>Start Autonomous Agent Audit</span>
-        </button>
-
-        {/* Secondary Quick Scan Action */}
-        <button
-          onClick={onQuickScan}
-          disabled={!scannable || aiStatus.kind !== 'ready'}
           className="in-btn-ghost mt-2 w-full px-4 py-2 text-xs font-medium"
         >
-          Run Quick Single-Viewport Scan
+          Safe interaction audit (current page)
         </button>
 
         {!scannable && (
@@ -382,6 +591,51 @@ function IdleView({
   );
 }
 
+function CrawlProgressView({
+  progress,
+  onPause,
+  onResume,
+  onStop,
+}: {
+  progress: CrawlProgress | null;
+  onPause: () => void;
+  onResume: () => void;
+  onStop: () => void;
+}) {
+  const percent = progress ? Math.min(100, Math.round((progress.pagesScanned / progress.maxPages) * 100)) : 0;
+  return (
+    <div className="in-card flex flex-col gap-3 rounded-2xl p-4">
+      <div className="flex items-center justify-between">
+        <h2 className="in-title text-sm font-bold">{progress?.mode === 'custom' ? 'Custom Website Scan' : 'Deep Website Scan'}</h2>
+        <span className="in-chip rounded-full px-2 py-1 text-[11px]">{progress?.status ?? 'starting'}</span>
+      </div>
+      <p className="in-caption break-all font-mono text-xs">{progress?.currentUrl}</p>
+      <div className="in-well h-1.5 overflow-hidden rounded-full">
+        <div className="h-full rounded-full transition-all" style={{ width: `${percent}%`, background: 'var(--in-accent)' }} />
+      </div>
+      <div className="grid grid-cols-2 gap-2 text-xs">
+        <CrawlMetric label="Discovered" value={progress?.pagesDiscovered ?? 0} />
+        <CrawlMetric label="Scanned" value={progress?.pagesScanned ?? 0} />
+        <CrawlMetric label="Failed" value={progress?.pagesFailed ?? 0} />
+        <CrawlMetric label="Skipped" value={progress?.pagesSkipped ?? 0} />
+      </div>
+      <p className="in-caption text-[11px]">Pages are inspected in a temporary inactive tab. The active page is not navigated or resized.</p>
+      <div className="flex gap-2">
+        {progress?.status === 'paused' ? (
+          <button onClick={onResume} className="in-btn-primary flex-1 px-3 py-2 text-xs">Resume</button>
+        ) : (
+          <button onClick={onPause} className="in-btn-ghost flex-1 px-3 py-2 text-xs">Pause</button>
+        )}
+        <button onClick={onStop} className="in-btn-danger-ghost flex-1 px-3 py-2 text-xs">Stop scan</button>
+      </div>
+    </div>
+  );
+}
+
+function CrawlMetric({ label, value }: { label: string; value: number }) {
+  return <div className="in-well rounded-lg p-2"><p className="in-caption">{label}</p><p className="in-title text-sm font-bold">{value}</p></div>;
+}
+
 /* ── Results View ────────────────────────────────────────────────────────── */
 
 function ResultsView(props: {
@@ -396,9 +650,13 @@ function ResultsView(props: {
   totalIssues: number;
   cleanup: import('../shared/types').CleanupSuggestion[];
   prompt: string;
+  pageUrl: string;
+  viewport: { width: number; height: number };
   selectedIssueId: string | null;
   statesVisited?: StateRecord[];
   timeline?: ExplorationStep[];
+  crawlSummary?: CrawlSummary;
+  onExport: () => void;
   onFocusIssue: (issue: AuditIssue) => void;
   onMarkerIssues: (issues: AuditIssue[]) => void;
   onScanAgain: () => void;
@@ -417,8 +675,11 @@ function ResultsView(props: {
   const selectedIndex = selectedIssue ? filteredIssues.findIndex((i) => i.id === selectedIssue.id) : -1;
 
   useEffect(() => {
-    props.onMarkerIssues(markersVisible ? filteredIssues : []);
-  }, [filteredIssues, markersVisible, props.onMarkerIssues]);
+    const pageIssues = filteredIssues.filter((issue) =>
+      !issue.affectedUrls?.length || issue.affectedUrls.includes(props.pageUrl),
+    );
+    props.onMarkerIssues(markersVisible ? pageIssues : []);
+  }, [filteredIssues, markersVisible, props.onMarkerIssues, props.pageUrl]);
 
   useEffect(() => {
     if (props.selectedIssueId) {
@@ -435,18 +696,43 @@ function ResultsView(props: {
   return (
     <div className="flex flex-col gap-3">
       {/* Summary card */}
+      {props.crawlSummary && (
+        <div className="in-card rounded-2xl p-4">
+          <div className="flex items-center justify-between">
+            <p className="in-label">{props.crawlSummary.mode === 'deep' ? 'Deep Scan Coverage' : 'Custom Scan Coverage'}</p>
+          </div>
+          <div className="mt-2 grid grid-cols-4 gap-1.5 text-center">
+            <CrawlMetric label="Discovered" value={props.crawlSummary.pagesDiscovered} />
+            <CrawlMetric label="Scanned" value={props.crawlSummary.pagesScanned} />
+            <CrawlMetric label="Failed" value={props.crawlSummary.pagesFailed} />
+            <CrawlMetric label="Skipped" value={props.crawlSummary.pagesSkipped} />
+          </div>
+          <p className="in-caption mt-2 text-[11px]">Measured viewport: {props.crawlSummary.viewport.width}×{props.crawlSummary.viewport.height}. Other viewport sizes were not tested.</p>
+          <details className="mt-2">
+            <summary className="in-link cursor-pointer text-xs">View scanned routes</summary>
+            <ul className="mt-2 flex flex-col gap-1">
+              {props.crawlSummary.scannedUrls.map((url) => <li key={url} className="in-caption break-all font-mono text-[10px]">{url}</li>)}
+              {props.crawlSummary.failedUrls.map((url) => <li key={url} className="text-[10px] text-[var(--in-warn)]">Failed: {url}</li>)}
+            </ul>
+          </details>
+        </div>
+      )}
       <div className="in-card rounded-2xl p-4">
         <div className="flex items-center justify-between">
           <p className="in-label">Audit Summary</p>
-          <p
-            className="in-caption max-w-[60%] truncate text-[11px]"
-            title={`${props.providerName} · ${props.model}`}
-          >
-            {props.providerName} · <span className="font-mono">{props.model}</span>
-          </p>
+          <div className="flex items-center gap-2">
+            <button onClick={props.onExport} className="in-btn-ghost px-2 py-1 text-[10px] font-semibold">Export JSON</button>
+            <p className="in-caption max-w-[44%] truncate text-[11px]" title={`${props.providerName} · ${props.model}`}>
+              {props.providerName} · <span className="font-mono">{props.model}</span>
+            </p>
+          </div>
         </div>
 
         <p className="in-title mt-1 text-sm leading-relaxed">{props.summary}</p>
+        <p className="in-caption mt-2 text-[11px]">
+          Audited viewport: {props.viewport.width} × {props.viewport.height}.
+          Automated checks are advisory; keyboard, focus, and WCAG conformance need manual review.
+        </p>
 
         {props.overall && props.overall !== props.summary && (
           <p className="in-body mt-2 border-t in-divider pt-2 text-[13px] leading-relaxed">
@@ -615,6 +901,7 @@ function ResultsView(props: {
                 )}
 
                 <DetailField label="Evidence" value={selectedIssue.evidence} />
+                {selectedIssue.affectedUrls?.length && <DetailField label={`Affected routes (${selectedIssue.occurrenceCount ?? selectedIssue.affectedUrls.length})`} value={selectedIssue.affectedUrls.join('\n')} />}
                 {selectedIssue.rootCause && <DetailField label="Root Cause" value={selectedIssue.rootCause} />}
                 {selectedIssue.whyItMatters && <DetailField label="User Impact" value={selectedIssue.whyItMatters} />}
                 <DetailField label="Suggested Fix" value={selectedIssue.suggestedFix || selectedIssue.recommendedFix} />
@@ -636,7 +923,7 @@ function ResultsView(props: {
       {/* Issues List */}
       <div className="flex flex-col gap-2">
         {filteredIssues.map((issue, i) => (
-          <IssueCard key={issue.id || i} issue={issue} index={i} onSelect={() => props.onFocusIssue(issue)} />
+          <IssueCard key={issue.id || i} issue={issue} index={i} pageUrl={props.pageUrl} onSelect={() => props.onFocusIssue(issue)} />
         ))}
 
         {props.totalIssues > 0 && filteredIssues.length === 0 && (

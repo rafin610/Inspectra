@@ -1,7 +1,6 @@
 # Privacy Policy for Inspectra — Frontend AI Auditor
 
-**Effective Date:** October 5, 2026  
-**Last Updated:** October 5, 2026
+**Effective Date:** November 2, 2026 · **Last Updated:** November 2, 2026
 
 Inspectra ("we", "our", or "the extension") is a developer productivity Chrome Extension designed to analyze rendered webpage frontends and generate implementation-ready prompts for coding AIs.
 
@@ -11,15 +10,17 @@ We are committed to user privacy and data minimization. Inspectra operates entir
 
 ### 1. Information Handled by Inspectra
 
-Inspectra only processes data when you explicitly request a frontend scan or autonomous audit:
+Inspectra injects its page scripts only after you click the toolbar action and processes page evidence only when you explicitly request a scan:
 
 1. **Rendered Frontend Elements & Layout Geometry:**
-   - Tag names, computed CSS style properties, bounding box dimensions, and semantic roles of visible webpage elements (up to ~220 elements).
+   - Tag names, computed CSS style properties, bounding box dimensions, semantic roles, and short text snippets of visible webpage elements (up to ~220 elements for a quick scan).
    - Geometric layout signals (e.g., detected overflow, element overlaps, contrast ratios, and touch target sizes).
-   - Page URL and document title for the audited page.
+   - Aggregate performance indicators from a bounded sample of resource timing entries (counts, known transfer bytes, and slow-resource counts); resource URLs are not sent.
+   - Page URLs and document titles for inspected routes. Deep scans visit same-origin routes in a temporary inactive tab.
+   - Obvious email, phone, bearer-token, and API-key patterns in text snippets are redacted before AI analysis. This heuristic cannot guarantee that all personal information is removed; only scan content you are comfortable sending to your configured provider.
 
 2. **Visual Screenshot Evidence (Optional):**
-   - If enabled in Settings (enabled by default), Inspectra captures a downscaled, compressed JPEG screenshot of the visible viewport of the active tab. This is sent directly to your configured AI provider as visual context. You can disable screenshots at any time in Settings.
+   - Screenshots are disabled by default for new installs. If explicitly enabled in Settings, Quick Scan can capture a downscaled JPEG of the active viewport and send it directly to the configured AI provider. A screenshot may include visible personal information. Deep and Custom scans do not capture screenshots.
 
 3. **AI Provider Credentials & Settings:**
    - Your API format choice, base endpoint, selected model, and API key.
@@ -29,9 +30,9 @@ Inspectra only processes data when you explicitly request a frontend scan or aut
 
 ### 2. Information Inspectra NEVER Collects
 
-- **No Passwords or Sensitive Input:** Form inputs of type `password`, `email`, `tel`, `number`, or `credit-card` are explicitly excluded from data collection.
+- **No Form Values:** Form controls' entered values are not collected. Visible page text is sampled for layout context and may contain personal information; the extension applies limited pattern-based redaction before an AI request.
 - **No Cookies or Authentication Tokens:** Cookies, session storage, authorization headers, and credential cookies are never inspected, accessed, or transmitted.
-- **No Browsing History:** We do not track websites you visit, browsing patterns, search queries, or background tabs.
+- **No Browsing History:** Inspectra does not collect general browsing history, search queries, or activity in unrelated tabs. The URLs of pages in a user-started crawl are held in memory only for that scan and discarded when the panel closes.
 - **No Analytics or Telemetry:** There are no analytics libraries, crash reporters, or tracking pixels bundled in Inspectra.
 
 ---
@@ -41,8 +42,8 @@ Inspectra only processes data when you explicitly request a frontend scan or aut
 Inspectra has **no backend server**.
 
 When you trigger a scan:
-- Webpage analysis evidence is packaged into a structured prompt.
-- The prompt (and optional downscaled screenshot) is sent directly from your browser to your configured AI endpoint (such as Google Generative AI, OpenAI, OpenRouter, or your own local/custom LLM server) using encrypted HTTPS.
+- Webpage analysis evidence is packaged into a structured prompt. Deep scans include evidence from each route actually inspected; they do not upload full HTML.
+- The prompt (and optional user-enabled downscaled Quick Scan screenshot) is sent directly from your browser to your configured AI endpoint (such as Google Generative AI, OpenAI, OpenRouter, or your own local/custom LLM server). Use HTTPS for remote providers; local/custom endpoints may use a different protocol.
 - Your API key is used strictly for authentication directly with your chosen provider.
 
 ---
@@ -51,6 +52,7 @@ When you trigger a scan:
 
 - All user settings and provider API keys are stored solely on your local device via `chrome.storage.local`.
 - Inspectra does not retain scan history. Once you close or reload the extension panel, audit results are discarded from browser memory.
+- A Deep/Custom scan uses one temporary inactive tab and is stopped if the Inspectra panel closes. The queue is not persisted for recovery.
 - You can remove your API keys or delete configured providers at any time directly in Settings.
 
 ---
@@ -65,10 +67,10 @@ When you use Inspectra with a third-party AI provider (such as Google Gemini or 
 
 ### 6. Chrome Web Store Compliance
 
-Inspectra complies fully with the Chrome Web Store Developer Program Policies, including the Single Purpose Policy and Limited Use Requirements:
+Inspectra is designed to follow the Chrome Web Store Developer Program Policies, including the Single Purpose Policy and Limited Use Requirements:
 - Inspectra does not sell user data.
 - Inspectra does not use user data for advertising, credit scoring, or data brokering.
-- Inspectra requests only the minimal necessary permissions (`activeTab`, `scripting`, `storage`, and `http://*/*`, `https://*/*`).
+- The existing manifest requests `activeTab`, `scripting`, `storage`, and HTTP(S) host access to scan user-selected websites and connect to configured AI endpoints. This broad access is used only for scans initiated in Inspectra; users should review the permission prompt before installing.
 
 ---
 

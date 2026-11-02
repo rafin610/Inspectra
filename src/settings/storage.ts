@@ -1,7 +1,7 @@
 import { AI_STORE_KEY, LEGACY_SETTINGS_KEY } from '../shared/constants';
 import type { AIProviderConfig, AIStore } from '../shared/types';
 
-const EMPTY: AIStore = { providers: [], activeId: null, includeScreenshot: true };
+const EMPTY: AIStore = { providers: [], activeId: null, includeScreenshot: false };
 
 export function newProviderId(): string {
   try {
@@ -50,7 +50,7 @@ function sanitizeStore(raw: unknown): AIStore {
   return {
     providers,
     activeId,
-    includeScreenshot: r.includeScreenshot === false ? false : true,
+    includeScreenshot: r.includeScreenshot === true,
   };
 }
 
@@ -84,7 +84,7 @@ async function migrateLegacy(): Promise<AIStore | null> {
     const store: AIStore = {
       providers: [migrated],
       activeId: migrated.id,
-      includeScreenshot: legacy.includeScreenshot === false ? false : true,
+      includeScreenshot: legacy.includeScreenshot === true,
     };
     await chrome.storage.local.set({ [AI_STORE_KEY]: store });
     return store;

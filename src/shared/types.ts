@@ -74,6 +74,8 @@ export interface AuditIssue {
   triggeredBy?: string;
   viewport?: string;
   screenshotReference?: string;
+  affectedUrls?: string[];
+  occurrenceCount?: number;
 }
 
 export interface CleanupSuggestion {
@@ -133,7 +135,15 @@ export interface LayoutSignal {
     | 'small-text'
     | 'low-contrast'
     | 'missing-alt'
-    | 'missing-label';
+    | 'missing-label'
+    | 'missing-name'
+    | 'missing-lang'
+    | 'heading-order'
+    | 'missing-landmark'
+    | 'broken-image'
+    | 'broken-link'
+    | 'nested-interactive'
+    | 'aria-hidden-focusable';
   selector: string;
   detail: string;
   metric?: string;
@@ -168,12 +178,44 @@ export interface WebsiteAnalysis {
   };
   clutter: { selector: string; reason: string }[];
   collectedAt: string;
+  crawledPages?: PageEvidence[];
+  crawlSummary?: CrawlSummary;
+  auditCategories?: IssueCategory[];
+  performance: PerformanceSummary;
 }
 
 export interface ScanResponse {
   ok: boolean;
   analysis?: WebsiteAnalysis;
+  discoveredLinks?: string[];
   error?: string;
+}
+
+export interface PageEvidence {
+  page: PageInfo;
+  elements: ScannedElement[];
+  layoutSignals: LayoutSignal[];
+  responsive: ResponsiveSignal;
+  performance: PerformanceSummary;
+}
+
+export interface PerformanceSummary {
+  sampledResources: number;
+  knownTransferBytes: number;
+  resourcesOverOneSecond: number;
+  resourcesWithoutTransferSize: number;
+}
+
+export interface CrawlSummary {
+  mode: 'deep' | 'custom';
+  startUrl: string;
+  pagesDiscovered: number;
+  pagesScanned: number;
+  pagesSkipped: number;
+  pagesFailed: number;
+  scannedUrls: string[];
+  failedUrls: string[];
+  viewport: { width: number; height: number };
 }
 
 // ── Browser Action & Autonomous Agent Types ────────────────────────────────

@@ -2,6 +2,7 @@
 // Advisory only — never a compliance verdict.
 
 import type { LayoutSignal, ScannedElement } from '../shared/types';
+import { buildSelector } from './element-scanner';
 
 function parseRgb(color: string): [number, number, number] | null {
   const m = /rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)/i.exec(color);
@@ -87,13 +88,15 @@ export function analyzeVisibilitySignals(elements: ScannedElement[]): LayoutSign
       const text = (htmlEl.textContent ?? '').trim();
       if (!text || text.length > 300) continue;
       const ratio = contrastRatio(cs.color, effectiveBackground(node));
-      if (ratio !== null && ratio < 3.0) {
+      const fontSize = parseFloat(cs.fontSize);
+      const weight = cs.fontWeight === 'bold' ? 700 : parseInt(cs.fontWeight, 10);
+      const threshold = fontSize >= 24 || (fontSize >= 18.67 && weight >= 700) ? 3 : 4.5;
+      if (ratio !== null && ratio < threshold) {
         // Find a selector-ish label for the report.
-        const tag = node.tagName.toLowerCase();
         signals.push({
           kind: 'low-contrast',
-          selector: tag,
-          detail: `Text contrast ratio is ~${ratio.toFixed(2)}:1 (“${text.slice(0, 80)}”), below readable thresholds.`,
+          selector: buildSelector(node),
+          detail: `Estimated text contrast ratio is ~${ratio.toFixed(2)}:1, below the ${threshold}:1 WCAG AA text guideline. Background compositing can affect this estimate.`,
           metric: `${ratio.toFixed(2)}:1`,
         });
       }
@@ -109,11 +112,18 @@ export function analyzeVisibilitySignals(elements: ScannedElement[]): LayoutSign
     for (const img of imgs) {
       const rect = (img as HTMLElement).getBoundingClientRect();
       if (rect.width <= 1 || rect.height <= 1) continue;
-      if (!img.getAttribute('alt')) {
+      if (!img.hasAttribute('alt')) {
         signals.push({
           kind: 'missing-alt',
-          selector: 'img',
-          detail: `Visible image${img.getAttribute('src') ? ` (${(img.getAttribute('src') ?? '').slice(0, 60)})` : ''} has no alt text.`,
+          selector: buildSelector(img),
+          detail: 'Visible image is missing the alt attribute. Verify whether it is informative or decorative before adding alternative text.',
+        });
+      }
+      if (img.complete && img.naturalWidth === 0 && img.getAttribute('src')) {
+        signals.push({
+          kind: 'broken-image',
+          selector: buildSelector(img),
+          detail: 'Visible image has completed loading with no intrinsic width; its image resource may be broken.',
         });
       }
     }
@@ -132,19 +142,98 @@ export function analyzeVisibilitySignals(elements: ScannedElement[]): LayoutSign
       const labelled =
         !!input.getAttribute('aria-label') ||
         !!input.getAttribute('aria-labelledby') ||
-        !!input.getAttribute('placeholder') ||
         (!!(input as HTMLInputElement).id && !!document.querySelector(`label[for="${(input as HTMLInputElement).id}"]`)) ||
         !!input.closest('label');
       if (!labelled) {
         signals.push({
           kind: 'missing-label',
-          selector: input.tagName.toLowerCase(),
-          detail: `Visible form field has no associated label, aria-label, or placeholder.`,
+          selector: buildSelector(input),
+          detail: 'Visible form field has no associated label, aria-label, or aria-labelledby. Placeholder text alone is not a robust label.',
         });
       }
     }
   } catch {
     /* ignore */
+  }
+
+  try {
+    if (!document.documentElement.hasAttribute('lang')) {
+      signals.push({
+        kind: 'missing-lang',
+        selector: 'html',
+        detail: 'The document root has no lang attribute, so assistive technology may use the wrong pronunciation rules.',
+      });
+    }
+
+    const headings = Array.from(document.querySelectorAll('h1,h2,h3,h4,h5,h6'));
+    let previousLevel = 0;
+    for (const heading of headings.slice(0, 40)) {
+      const level = Number(heading.tagName.slice(1));
+      if (previousLevel && level > previousLevel + 1) {
+        signals.push({
+          kind: 'heading-order',
+          selector: buildSelector(heading),
+          detail: `Heading order skips from level ${previousLevel} to level ${level}.`,
+        });
+      }
+      previousLevel = level;
+    }
+
+    if (!document.querySelector('main, [role="main"]')) {
+      signals.push({
+        kind: 'missing-landmark',
+        selector: 'body',
+        detail: 'No main landmark was found in the rendered document.',
+      });
+    }
+
+    const controls = Array.from(document.querySelectorAll('button,a[href],[role="button"],input:not([type="hidden"]),select,textarea')).slice(0, 120);
+    for (const control of controls) {
+      const label = [
+        control.getAttribute('aria-label'),
+        control.getAttribute('aria-labelledby') ? document.getElementById(control.getAttribute('aria-labelledby') ?? '')?.textContent : '',
+        control.getAttribute('title'),
+        control.textContent,
+        control.querySelector('img[alt]')?.getAttribute('alt'),
+      ].join(' ').replace(/\s+/g, ' ').trim();
+      if (!label) {
+        signals.push({
+          kind: 'missing-name',
+          selector: buildSelector(control),
+          detail: `Interactive <${control.tagName.toLowerCase()}> has no detectable accessible name.`,
+        });
+      }
+      if (control.getAttribute('aria-hidden') === 'true') {
+        signals.push({
+          kind: 'aria-hidden-focusable',
+          selector: buildSelector(control),
+          detail: 'Interactive control is marked aria-hidden="true" while remaining in the DOM.',
+        });
+      }
+      if (control.querySelector('button,a[href],input,select,textarea,[role="button"]')) {
+        signals.push({
+          kind: 'nested-interactive',
+          selector: buildSelector(control),
+          detail: 'Interactive element contains another interactive control; verify keyboard and accessibility-tree behavior.',
+        });
+      }
+    }
+
+    for (const anchor of Array.from(document.querySelectorAll('a[href]')).slice(0, 80)) {
+      const rawHref = anchor.getAttribute('href') ?? '';
+      if (rawHref.startsWith('#')) {
+        const id = rawHref.slice(1);
+        if (id && !document.getElementById(decodeURIComponent(id))) {
+          signals.push({
+            kind: 'broken-link',
+            selector: buildSelector(anchor),
+            detail: 'In-page link points to an element id that does not exist in the current document.',
+          });
+        }
+      }
+    }
+  } catch {
+    /* Unsupported or malformed page markup is skipped; findings remain advisory. */
   }
 
   return signals.slice(0, 80);

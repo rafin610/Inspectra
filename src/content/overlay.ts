@@ -108,11 +108,7 @@ if (!win.__INSPECTRA_OVERLAY_LOADED) {
       zIndex: '2147483647',
       borderRadius: '14px',
       border: '1px solid rgba(148, 163, 184, 0.45)',
-      background: 'linear-gradient(135deg, #6f96e8 0%, #5b7fd4 100%)',
-      color: '#ffffff',
-      fontWeight: '800',
-      fontSize: '14px',
-      lineHeight: '1',
+      background: 'transparent',
       cursor: 'pointer',
       boxShadow: '0 4px 20px rgba(111, 150, 232, 0.35), 0 2px 8px rgba(0,0,0,0.15)',
       pointerEvents: 'auto',
@@ -122,17 +118,23 @@ if (!win.__INSPECTRA_OVERLAY_LOADED) {
       transition: 'transform 200ms ease, box-shadow 200ms ease, opacity 200ms ease',
       opacity: '1',
       transform: 'scale(1)',
-      fontFamily: 'ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif',
       padding: '0',
       margin: '0',
       outline: 'none',
-      letterSpacing: 'normal',
-      textTransform: 'none',
-      textDecoration: 'none',
-      textAlign: 'center',
       boxSizing: 'border-box',
     });
-    btn.textContent = 'In';
+    const logo = document.createElement('img');
+    logo.src = chrome.runtime.getURL('icons/icon128.png');
+    logo.alt = '';
+    Object.assign(logo.style, {
+      display: 'block',
+      width: '100%',
+      height: '100%',
+      borderRadius: 'inherit',
+      objectFit: 'cover',
+      pointerEvents: 'none',
+    });
+    btn.appendChild(logo);
 
     // Hover effect
     btn.addEventListener('mouseenter', () => {

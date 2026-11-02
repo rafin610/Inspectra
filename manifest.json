@@ -2,8 +2,8 @@
   "manifest_version": 3,
   "name": "Inspectra — Frontend AI Auditor",
   "short_name": "Inspectra",
-  "version": "1.0.0",
-  "description": "Scan the rendered frontend, find meaningful UI/UX & responsive issues, and generate a copy-ready fix prompt for your coding AI.",
+  "version": "2.0.0",
+  "description": "Audit the current page or crawl same-origin routes for evidence-based frontend issues and AI coding prompts.",
   "minimum_chrome_version": "114",
   "icons": {
     "16": "icons/icon16.png",
@@ -27,14 +27,6 @@
   "content_security_policy": {
     "extension_pages": "script-src 'self'; object-src 'self';"
   },
-  "content_scripts": [
-    {
-      "matches": ["http://*/*", "https://*/*"],
-      "js": ["content/scanner.js", "content/overlay.js"],
-      "run_at": "document_idle",
-      "all_frames": false
-    }
-  ],
   "web_accessible_resources": [
     {
       "resources": ["sidepanel.html", "assets/*", "icons/*"],
