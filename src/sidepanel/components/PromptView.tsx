@@ -1,11 +1,13 @@
 import { useState } from 'react';
 
 export default function PromptView({ prompt, onScanAgain }: { prompt: string; onScanAgain: () => void }) {
-  const [copied, setCopied] = useState(false);
+  const [copyStatus, setCopyStatus] = useState<'idle' | 'copied' | 'error'>('idle');
 
   async function copy() {
+    let copied = false;
     try {
       await navigator.clipboard.writeText(prompt);
+      copied = true;
     } catch {
       // Clipboard API can be blocked — fall back to execCommand.
       const ta = document.createElement('textarea');
@@ -13,14 +15,15 @@ export default function PromptView({ prompt, onScanAgain }: { prompt: string; on
       document.body.appendChild(ta);
       ta.select();
       try {
-        document.execCommand('copy');
+        copied = document.execCommand('copy');
       } catch {
-        /* ignore */
+        copied = false;
+      } finally {
+        ta.remove();
       }
-      ta.remove();
     }
-    setCopied(true);
-    window.setTimeout(() => setCopied(false), 2500);
+    setCopyStatus(copied ? 'copied' : 'error');
+    window.setTimeout(() => setCopyStatus('idle'), 2500);
   }
 
   return (
@@ -37,9 +40,9 @@ export default function PromptView({ prompt, onScanAgain }: { prompt: string; on
       <div className="flex gap-2 px-3.5 pb-3.5">
         <button
           onClick={copy}
-          className={`flex-1 px-4 py-2.5 text-sm transition-colors ${copied ? 'in-btn-ok' : 'in-btn-primary'}`}
+          className={`flex-1 px-4 py-2.5 text-sm transition-colors ${copyStatus === 'copied' ? 'in-btn-ok' : 'in-btn-primary'}`}
         >
-          {copied ? '✓ Prompt copied' : 'Copy Prompt'}
+          {copyStatus === 'copied' ? '✓ Prompt copied' : copyStatus === 'error' ? 'Clipboard unavailable' : 'Copy Prompt'}
         </button>
         <button
           onClick={onScanAgain}

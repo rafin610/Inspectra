@@ -9,6 +9,8 @@ export function sanitizeReportedUrl(value: string): string {
   try {
     const url = new URL(value);
     url.hash = '';
+    url.username = '';
+    url.password = '';
     for (const key of [...url.searchParams.keys()]) {
       if (SENSITIVE_QUERY_KEYS.test(key) || /^(utm_.+|fbclid|gclid|_ga)$/i.test(key)) {
         url.searchParams.delete(key);
@@ -45,6 +47,8 @@ export function normalizeCrawlUrl(value: string, baseUrl: string): string | null
     const url = new URL(value, baseUrl);
     if (!['http:', 'https:'].includes(url.protocol)) return null;
     url.hash = '';
+    url.username = '';
+    url.password = '';
     for (const key of [...url.searchParams.keys()]) {
       if (/^(utm_.+|fbclid|gclid|_ga)$/i.test(key) || SENSITIVE_QUERY_KEYS.test(key)) url.searchParams.delete(key);
     }

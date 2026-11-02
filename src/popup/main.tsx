@@ -1,25 +1,20 @@
 import React, { useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
+import { isScannableUrl } from '../shared/messages';
 import '../styles/globals.css';
 
 function Popup() {
   const [domain, setDomain] = useState('');
-  const [scannable, setScannable] = useState(true);
+  const [scannable, setScannable] = useState(false);
 
   useEffect(() => {
     chrome.tabs.query({ active: true, lastFocusedWindow: true }).then(([tab]) => {
+      const url = tab?.url ?? '';
+      setScannable(isScannableUrl(url));
       try {
-        if (tab?.url) {
-          const u = new URL(tab.url);
-          setDomain(u.hostname);
-          setScannable(/^(http|https):$/.test(u.protocol));
-        } else {
-          setDomain('');
-          setScannable(false);
-        }
+        setDomain(url ? new URL(url).hostname : '');
       } catch {
-        setDomain(tab?.url ?? '');
-        setScannable(false);
+        setDomain(url);
       }
     });
   }, []);
@@ -47,7 +42,7 @@ function Popup() {
         <img src="/icons/icon128.png" alt="" className="h-8 w-8 rounded-lg" />
         <div>
           <h1 className="in-title text-sm font-bold">Inspectra</h1>
-          <p className="in-caption text-xs">Frontend AI Auditor</p>
+          <p className="in-caption text-xs">Website UI & Frontend Auditor</p>
         </div>
       </div>
 
@@ -64,9 +59,10 @@ function Popup() {
 
       <button
         onClick={openAuditor}
-        className="in-btn-primary mt-3 w-full px-4 py-2 text-sm"
+        disabled={!scannable}
+        className="in-btn-primary mt-3 w-full px-4 py-2 text-sm disabled:cursor-not-allowed disabled:opacity-50"
       >
-        Open Auditor
+        {scannable ? 'Open Auditor' : 'Unavailable on this page'}
       </button>
     </div>
   );

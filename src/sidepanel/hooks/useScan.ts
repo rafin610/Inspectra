@@ -409,6 +409,7 @@ export function useScan() {
           onProgress: (p) => setAgentProgress(p),
           onIssueFound: () => {},
         },
+        store.includeScreenshot,
       );
       agentRef.current = agent;
 
@@ -495,7 +496,7 @@ export function useScan() {
       let screenshot: string | null = null;
       if (store.includeScreenshot) {
         try {
-          screenshot = await captureScreenshot();
+          screenshot = await captureScreenshot(tab.id);
         } catch {
           screenshot = null;
         }

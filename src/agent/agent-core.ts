@@ -88,7 +88,13 @@ export class AgentCore {
   private resumeResolve: (() => void) | null = null;
   private shouldStop = false;
 
-  constructor(tabId: number, config: AIProviderConfig, limits: Partial<AgentLimits> = {}, callbacks: AgentCallbacks = {}) {
+  constructor(
+    tabId: number,
+    config: AIProviderConfig,
+    limits: Partial<AgentLimits> = {},
+    callbacks: AgentCallbacks = {},
+    private includeScreenshot = false,
+  ) {
     this.tabId = tabId;
     this.config = config;
     this.limits = { ...DEFAULT_LIMITS, ...limits };
@@ -257,10 +263,12 @@ export class AgentCore {
     this.emitProgress();
 
     let initialScreenshot: string | null = null;
-    try {
-      initialScreenshot = await captureScreenshot(1280);
-    } catch {
-      initialScreenshot = null;
+    if (this.includeScreenshot) {
+      try {
+        initialScreenshot = await captureScreenshot(this.tabId, 1280);
+      } catch {
+        initialScreenshot = null;
+      }
     }
 
     // ── Controlled Exploration Loop (Section 18 & 19) ───────────────────────

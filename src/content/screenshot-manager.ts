@@ -2,12 +2,10 @@
 // chrome.tabs.captureVisibleTab — not inside the page. Kept in the
 // content folder per project structure; imported by the sidepanel.
 
-export async function captureScreenshot(maxWidth = 1280): Promise<string | null> {
+export async function captureScreenshot(expectedTabId: number, maxWidth = 1280): Promise<string | null> {
   try {
     const [tab] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
-    if (!tab?.id || tab.status !== 'complete') {
-      // Still attempt capture even if status is unknown.
-    }
+    if (tab?.id !== expectedTabId) return null;
     if (tab?.url && !/^https?:/.test(tab.url)) return null;
     const dataUrl = await chrome.tabs.captureVisibleTab({ format: 'jpeg', quality: 60 });
     if (!dataUrl) return null;

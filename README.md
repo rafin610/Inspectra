@@ -1,8 +1,9 @@
-# Inspectra — Frontend AI Auditor (2.0)
+# Inspectra — AI Website UI & Frontend Auditor (2.0)
 
-A Manifest V3 Chrome extension that inspects rendered frontend evidence,
-optionally crawls same-origin routes, and generates evidence-based findings
-and coding prompts using the user's configured AI provider.
+Inspectra is a Manifest V3 Chrome extension for website UI audits and frontend
+QA. It inspects rendered layout, responsive behavior, accessibility signals,
+and visual issues; it can optionally crawl same-origin routes and generate
+evidence-based findings and AI coding prompts using your configured provider.
 
 > Frontend only. No backend auditing, no database, no security scanning,
 > no source-code analysis, no accounts.
@@ -99,8 +100,9 @@ src/
   the scanner is injected only after the user starts a scan. The bundled
   scanner is a classic script with no runtime imports.
 - **Screenshots are optional.** New installs keep screenshots disabled.
-  Existing saved opt-in settings are preserved. A user-enabled screenshot is
-  attached to Quick Scan only and may contain visible page content.
+  Existing saved opt-in settings are preserved. When explicitly enabled, a
+  screenshot may be attached to Quick Scan or autonomous Agent scans and may
+  contain visible page content. Crawl scans never capture screenshots.
 
 ## Restricted pages
 

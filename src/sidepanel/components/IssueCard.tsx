@@ -26,9 +26,12 @@ export default function IssueCard({
         textarea.value = value;
         document.body.appendChild(textarea);
         textarea.select();
-        const copied = document.execCommand('copy');
-        textarea.remove();
-        setCopyStatus(copied ? 'Copied' : 'Clipboard unavailable');
+        try {
+          const copied = document.execCommand('copy');
+          setCopyStatus(copied ? 'Copied' : 'Clipboard unavailable');
+        } finally {
+          textarea.remove();
+        }
       } catch {
         setCopyStatus('Clipboard unavailable');
       }

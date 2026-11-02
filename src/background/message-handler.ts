@@ -1,3 +1,5 @@
+import { isScannableUrl } from '../shared/messages';
+
 // Background lifecycle for the floating overlay experience.
 // The page overlay stays inside the web page; the toolbar button only toggles it.
 
@@ -5,36 +7,6 @@ const MSG_TOGGLE_OVERLAY = 'INSPECTRA_TOGGLE_OVERLAY';
 const MSG_CLOSE_OVERLAY = 'INSPECTRA_CLOSE_OVERLAY';
 const MSG_MINIMIZE_OVERLAY = 'INSPECTRA_MINIMIZE_OVERLAY';
 const MSG_RESTORE_OVERLAY = 'INSPECTRA_RESTORE_OVERLAY';
-
-const RESTRICTED_PREFIXES = [
-  'chrome://',
-  'chrome-extension://',
-  'edge://',
-  'about:',
-  'view-source:',
-  'chrome-search://',
-  'devtools://',
-  'data:',
-  'javascript:',
-  'file:',
-];
-
-function isScannable(url: string | undefined): boolean {
-  if (!url) return false;
-  const trimmed = url.trim();
-  if (RESTRICTED_PREFIXES.some((p) => trimmed.startsWith(p))) return false;
-  try {
-    const parsed = new URL(trimmed);
-    if (!['http:', 'https:'].includes(parsed.protocol)) return false;
-    const host = parsed.hostname.toLowerCase();
-    if (host === 'chromewebstore.google.com' || host === 'chrome.google.com') {
-      return false;
-    }
-  } catch {
-    return false;
-  }
-  return true;
-}
 
 /** Messages that the iframe sends via chrome.runtime.sendMessage and that
  *  must be relayed to the active tab's content script (overlay.ts). */
@@ -63,13 +35,13 @@ function showRestrictedBadge(tabId: number) {
 export function registerLifecycle() {
   chrome.runtime.onInstalled.addListener((details) => {
     if (details.reason === 'install') {
-      void chrome.action.setTitle({ title: 'Inspectra — Frontend AI Auditor' });
+      void chrome.action.setTitle({ title: 'Inspectra: Website UI & Frontend Auditor' });
     }
   });
 
   chrome.action.onClicked.addListener(async (tab) => {
     if (tab.id === undefined) return;
-    if (tab.url && !isScannable(tab.url)) {
+    if (tab.url && !isScannableUrl(tab.url)) {
       showRestrictedBadge(tab.id);
       return;
     }
@@ -92,10 +64,10 @@ export function registerLifecycle() {
         const tab = await chrome.tabs.get(tabId);
         pageUrl = tab.url;
       }
-      const ok = isScannable(pageUrl);
+      const ok = isScannableUrl(pageUrl);
       await chrome.action.setTitle({
         tabId,
-        title: ok ? 'Inspectra — Frontend AI Auditor' : 'Inspectra (this page cannot be scanned)',
+        title: ok ? 'Inspectra: Website UI & Frontend Auditor' : 'Inspectra (this page cannot be scanned)',
       });
     } catch {
       /* ignore */
@@ -143,5 +115,3 @@ export function registerLifecycle() {
     return false;
   });
 }
-
-

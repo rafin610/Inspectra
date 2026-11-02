@@ -7,6 +7,7 @@ import { buildSelector, isInteractive, safeText, semanticRole } from './element-
 import { analyzeLayout } from './layout-scanner';
 import { analyzeResponsive } from './responsive-scanner';
 import { collectElements } from './dom-scanner';
+import { sanitizeReportedUrl } from '../crawl/url-utils';
 import type {
   ActionResult,
   ActionTarget,
@@ -202,7 +203,7 @@ function prioritizeElement(el: Element, text: string, role: string): CompactElem
  * Computes a fast deterministic state fingerprint (Section 17).
  */
 export function computeStateFingerprint(): string {
-  const url = location.href.split('#')[0];
+  const url = sanitizeReportedUrl(location.href);
   const scrollY = Math.round(window.scrollY / 200) * 200;
   const openModals = Array.from(document.querySelectorAll('dialog[open], [role="dialog"]:not([hidden]), [aria-modal="true"]'))
     .map((m) => m.id || m.tagName)
@@ -286,7 +287,7 @@ export function getCompactPageObservation(): CompactPageState {
   });
 
   return {
-    url: location.href.split('#')[0],
+    url: sanitizeReportedUrl(location.href),
     title: document.title.slice(0, 150),
     viewport: {
       width: window.innerWidth,

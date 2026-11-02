@@ -277,7 +277,7 @@ function ProviderForm({
   initial: AIProviderConfig | null;
   choice: ProviderChoice;
   onCancel: () => void;
-  onSaved: () => void;
+  onSaved: () => void | Promise<void>;
 }) {
   const [name, setName] = useState(initial?.name ?? defaultName(choice));
   const [format, setFormat] = useState<AIAdapterFormat>(initial?.format ?? defaultFormat(choice));
@@ -345,7 +345,9 @@ function ProviderForm({
         return;
       }
       await saveProvider(draft);
-      onSaved();
+      await onSaved();
+    } catch (e) {
+      setFormError(e instanceof Error ? e.message : 'Could not save provider settings.');
     } finally {
       setSaving(false);
     }

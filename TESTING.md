@@ -44,8 +44,10 @@ injects as a classic script.
    resize is performed. Keyboard/focus and WCAG behavior still require
    manual accessibility testing.
 10. In Settings, verify screenshots default off for a new store and that an
-    existing explicit opt-in remains selected. Quick Scan screenshots should
-    only be sent when enabled; Deep/Custom scans should not capture them.
+    existing explicit opt-in remains selected. Quick Scan and autonomous Agent
+    screenshots should only be sent when enabled; Deep/Custom scans should not
+    capture them. Switch tabs during an opt-in scan and confirm a screenshot
+    from the newly active tab is never attached to the original scan.
 11. Test restricted browser pages and confirm scans are rejected cleanly.
 12. From completed results, use Back and browser history to return home,
     then use New Scan to run another scan without closing Inspectra.

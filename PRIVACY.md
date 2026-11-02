@@ -1,4 +1,4 @@
-# Privacy Policy for Inspectra — Frontend AI Auditor
+# Privacy Policy for Inspectra — Website UI & Frontend Auditor
 
 **Effective Date:** November 2, 2026 · **Last Updated:** November 2, 2026
 
@@ -20,7 +20,7 @@ Inspectra injects its page scripts only after you click the toolbar action and p
    - Obvious email, phone, bearer-token, and API-key patterns in text snippets are redacted before AI analysis. This heuristic cannot guarantee that all personal information is removed; only scan content you are comfortable sending to your configured provider.
 
 2. **Visual Screenshot Evidence (Optional):**
-   - Screenshots are disabled by default for new installs. If explicitly enabled in Settings, Quick Scan can capture a downscaled JPEG of the active viewport and send it directly to the configured AI provider. A screenshot may include visible personal information. Deep and Custom scans do not capture screenshots.
+   - Screenshots are disabled by default for new installs. If explicitly enabled in Settings, Quick Scan and the autonomous Agent scan can capture a downscaled JPEG of the active viewport and send it directly to the configured AI provider. A screenshot may include visible personal information. Deep and Custom crawl scans do not capture screenshots.
 
 3. **AI Provider Credentials & Settings:**
    - Your API format choice, base endpoint, selected model, and API key.
@@ -43,7 +43,7 @@ Inspectra has **no backend server**.
 
 When you trigger a scan:
 - Webpage analysis evidence is packaged into a structured prompt. Deep scans include evidence from each route actually inspected; they do not upload full HTML.
-- The prompt (and optional user-enabled downscaled Quick Scan screenshot) is sent directly from your browser to your configured AI endpoint (such as Google Generative AI, OpenAI, OpenRouter, or your own local/custom LLM server). Use HTTPS for remote providers; local/custom endpoints may use a different protocol.
+- The prompt (and optional user-enabled downscaled screenshot from a Quick Scan or autonomous Agent scan) is sent directly from your browser to your configured AI endpoint (such as Google Generative AI, OpenAI, OpenRouter, or your own local/custom LLM server). Use HTTPS for remote providers; local/custom endpoints may use a different protocol.
 - Your API key is used strictly for authentication directly with your chosen provider.
 
 ---

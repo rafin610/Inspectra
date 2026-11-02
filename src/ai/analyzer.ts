@@ -1,5 +1,6 @@
 import type { AIProviderConfig, AuditResult, WebsiteAnalysis } from '../shared/types';
 import { ConfigError, getAdapter } from './adapters';
+import { sanitizeReportedUrl } from '../crawl/url-utils';
 
 /**
  * Builds the compact, evidence-driven audit request body.
@@ -8,6 +9,7 @@ import { ConfigError, getAdapter } from './adapters';
  */
 export function buildAuditUserPrompt(analysis: WebsiteAnalysis): string {
   const p = analysis.page;
+  const safeUrl = (value: string) => sanitizeReportedUrl(value) || '(unavailable)';
   const redactText = (value: string) => value
     .replace(/\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b/gi, '[redacted email]')
     .replace(/\b(?:sk|pk|api|token)[-_][A-Za-z0-9_-]{12,}\b/gi, '[redacted secret]')
@@ -41,7 +43,7 @@ export function buildAuditUserPrompt(analysis: WebsiteAnalysis): string {
     });
     const signals = page.layoutSignals.slice(0, 24).map((s) => `- [${s.kind}] ${redactText(s.selector)}: ${redactText(s.detail)}`);
     return [
-      `ROUTE: ${redactText(page.page.url)} title="${redactText(page.page.title)}" viewport=${page.page.viewportWidth}x${page.page.viewportHeight} overflowX=${page.page.hasHorizontalOverflow}`,
+      `ROUTE: ${redactText(safeUrl(page.page.url))} title="${redactText(page.page.title)}" viewport=${page.page.viewportWidth}x${page.page.viewportHeight} overflowX=${page.page.hasHorizontalOverflow}`,
       `RESPONSIVE: overflow=${page.responsive.hasHorizontalOverflow} (${page.responsive.overflowPx}px) smallTapTargets=${page.responsive.smallTapTargets} tinyText=${page.responsive.tinyTextNodes}`,
       `PERFORMANCE INDICATORS: sampledResources=${page.performance.sampledResources} knownTransferBytes=${page.performance.knownTransferBytes} resourcesOver1s=${page.performance.resourcesOverOneSecond} transferSizeUnavailable=${page.performance.resourcesWithoutTransferSize}`,
       'ELEMENTS:',
@@ -52,7 +54,7 @@ export function buildAuditUserPrompt(analysis: WebsiteAnalysis): string {
   });
 
   return [
-    `PAGE: title="${redactText(p.title)}" url="${redactText(p.url)}" viewport=${p.viewportWidth}x${p.viewportHeight} dpr=${p.devicePixelRatio} scroll=${p.scrollWidth}x${p.scrollHeight} overflowX=${p.hasHorizontalOverflow}${p.framework ? ` framework=${p.framework}(${p.frameworkConfidence})` : ''}`,
+    `PAGE: title="${redactText(p.title)}" url="${redactText(safeUrl(p.url))}" viewport=${p.viewportWidth}x${p.viewportHeight} dpr=${p.devicePixelRatio} scroll=${p.scrollWidth}x${p.scrollHeight} overflowX=${p.hasHorizontalOverflow}${p.framework ? ` framework=${p.framework}(${p.frameworkConfidence})` : ''}`,
     ...(analysis.auditCategories?.length
       ? [`REQUESTED CATEGORIES: ${analysis.auditCategories.join(', ')}. Do not return findings outside these categories.`]
       : []),

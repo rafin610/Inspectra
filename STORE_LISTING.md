@@ -8,7 +8,7 @@ This document contains all verified metadata, descriptions, permissions justific
 
 | Field | Value | Notes |
 | :--- | :--- | :--- |
-| **Extension Name** | `Inspectra — Frontend AI Auditor` | 31 chars (max 75) |
+| **Extension Name** | `Inspectra: Website UI & Frontend Auditor` | 40 chars (max 75) |
 | **Short Name** | `Inspectra` | 9 chars (max 12) |
 | **Version** | `2.0.0` | Matches manifest.json |
 | **Primary Category** | `Developer Tools` | CWS standard category |
@@ -19,16 +19,16 @@ This document contains all verified metadata, descriptions, permissions justific
 
 ## 2. Short Description (Manifest Description)
 
-> Audit the current page or crawl same-origin routes for evidence-based frontend issues and AI coding prompts.
+> AI website UI auditor: find frontend layout, responsive and accessibility issues; get actionable coding prompts.
 
-*(Length: 108 characters — strictly under Chrome Web Store's 132-character manifest limit).*
+*(Length: 112 characters — strictly under Chrome Web Store's 132-character manifest limit).*
 
 ---
 
 ## 3. Detailed Store Listing Description
 
 ```markdown
-Inspectra is a frontend auditing assistant for developers. It analyzes rendered DOM and computed-style evidence on the active page or crawls a bounded set of same-origin routes, then generates findings and coding prompts for your configured AI provider.
+Inspectra is an AI website UI auditor and frontend QA assistant for developers. It analyzes rendered DOM and computed-style evidence on the active page or crawls a bounded set of same-origin routes, finding layout, responsive design, visual, and accessibility issues before generating evidence-based findings and coding prompts for your configured AI provider.
 
 Unlike traditional linters or code analyzers, Inspectra evaluates the actual rendered DOM in real time — detecting overflow, overlapping components, misaligned sibling elements, poor tap targets, and accessibility contrast gaps.
 
@@ -44,7 +44,7 @@ Responsive findings describe the actual viewport inspected; Inspectra does not c
 Inspectra floats unobtrusively inside your webpage. Minimize it to a compact button while testing, or close it anytime with zero leftover DOM traces.
 
 🔒 Direct BYOK provider requests
-Inspectra has no Inspectra-operated backend or analytics. When a user starts AI analysis, structured page evidence is sent directly to the provider configured in Settings. Obvious emails, phone numbers, bearer tokens, and API-key patterns are redacted from text snippets; this cannot guarantee all personal information is removed. Screenshots are off by default for new installs.
+Inspectra has no Inspectra-operated backend or analytics. When a user starts AI analysis, structured page evidence is sent directly to the provider configured in Settings. Obvious emails, phone numbers, bearer tokens, and API-key patterns are redacted from text snippets; this cannot guarantee all personal information is removed. Screenshots are off by default for new installs and only included in Quick Scan or autonomous Agent scans when explicitly enabled.
 
 📋 Copy-Ready AI Fix Prompt
 Instantly copy a meticulously structured, implementation-focused prompt that gives your coding assistant the exact context, selectors, root causes, and CSS fix recommendations needed to resolve findings.
@@ -61,10 +61,10 @@ Privacy & Safety:
 
 | Permission | Justification for Reviewer |
 | :--- | :--- |
-| `storage` | Required to securely save user-configured AI provider settings (provider name, API format, endpoint URL, model selection, and API key) locally on the user's device via `chrome.storage.local`. No credentials leave the browser. |
+| `storage` | Required to save user-configured AI provider settings (provider name, API format, endpoint URL, model selection, and API key) locally on the user's device via `chrome.storage.local`. Credentials are sent only to the user's configured AI provider when a request is made. |
 | `activeTab` | Required to access the active tab when the user clicks the Inspectra toolbar action or interacts with the overlay. |
 | `scripting` | Required to programmatically inject the floating UI overlay (`content/overlay.js`) and scanner (`content/scanner.js`) into open web tabs when invoked. |
-| `host_permissions` (`http://*/*`, `https://*/*`) | Existing broad HTTP(S) access enables the content scanner on user-selected sites, navigation/inspection of same-origin routes in a temporary tab, and direct requests to user-configured AI endpoints. Screenshots are captured only for Quick Scan when explicitly enabled in Settings. |
+| `host_permissions` (`http://*/*`, `https://*/*`) | Existing broad HTTP(S) access enables the content scanner on user-selected sites, navigation/inspection of same-origin routes in a temporary tab, and direct requests to user-configured AI endpoints. Screenshots are captured only for Quick Scan or autonomous Agent scans when explicitly enabled in Settings. |
 
 ---
 

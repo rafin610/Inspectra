@@ -8,6 +8,11 @@ const compiled = ts.transpileModule(source, {
   compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 },
 }).outputText;
 const urlUtils = await import(`data:text/javascript;base64,${Buffer.from(compiled).toString('base64')}`);
+const messagesSource = await readFile(new URL('../src/shared/messages.ts', import.meta.url), 'utf8');
+const compiledMessages = ts.transpileModule(messagesSource, {
+  compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 },
+}).outputText;
+const messages = await import(`data:text/javascript;base64,${Buffer.from(compiledMessages).toString('base64')}`);
 
 test('normalizes fragments, trailing slashes, and tracking parameters', () => {
   assert.equal(
@@ -22,8 +27,16 @@ test('removes credential-like URL query values before crawling or reporting', ()
     'https://site.test/reset?view=compact',
   );
   assert.equal(
+    urlUtils.normalizeCrawlUrl('https://user:password@site.test/page', 'https://site.test'),
+    'https://site.test/page',
+  );
+  assert.equal(
     urlUtils.sanitizeReportedUrl(`https://site.test/reset/${'a'.repeat(40)}`),
     'https://site.test/reset/[redacted]',
+  );
+  assert.equal(
+    urlUtils.sanitizeReportedUrl('https://user:password@site.test/page?access_token=private'),
+    'https://site.test/page',
   );
 });
 
@@ -31,6 +44,12 @@ test('accepts only same-origin HTTP(S) routes', () => {
   assert.equal(urlUtils.isAllowedCrawlUrl('/docs', 'https://site.test/home'), true);
   assert.equal(urlUtils.isAllowedCrawlUrl('https://other.test/docs', 'https://site.test/home'), false);
   assert.equal(urlUtils.isAllowedCrawlUrl('javascript:alert(1)', 'https://site.test/home'), false);
+});
+
+test('marks Chrome Web Store and browser-internal pages as unscannable', () => {
+  assert.equal(messages.isScannableUrl('https://chromewebstore.google.com/detail/example'), false);
+  assert.equal(messages.isScannableUrl('https://chrome.google.com/webstore/detail/example'), false);
+  assert.equal(messages.isScannableUrl('https://site.test'), true);
 });
 
 test('excludes destructive, authentication, and payment routes', () => {

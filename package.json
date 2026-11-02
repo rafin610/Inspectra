@@ -2,8 +2,17 @@
   "name": "frontend-ai-auditor",
   "private": true,
   "version": "2.0.0",
-  "description": "Inspectra — Frontend AI Auditor: inspect rendered pages, crawl same-origin routes, and create evidence-based coding prompts.",
+  "description": "Inspectra — AI website UI auditor for frontend layout, responsive design, accessibility signals, and coding prompts.",
   "type": "module",
+  "keywords": [
+    "chrome-extension",
+    "website-audit",
+    "frontend-audit",
+    "ui-audit",
+    "responsive-design",
+    "accessibility",
+    "ai-coding-assistant"
+  ],
   "scripts": {
     "dev": "vite",
     "build": "tsc --noEmit && vite build && vite build --config vite.content.config.ts && node -e \"require('fs').copyFileSync('manifest.json','dist/manifest.json')\"",
