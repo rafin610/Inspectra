@@ -53,7 +53,7 @@ test('marks Chrome Web Store and browser-internal pages as unscannable', () => {
 });
 
 test('excludes destructive, authentication, and payment routes', () => {
-  for (const route of ['/logout', '/account/delete-user', '/cart/checkout', '/payments/confirm']) {
+  for (const route of ['/logout', '/login', '/account/delete-user', '/cart/checkout', '/payments/confirm', '/document.pdf']) {
     assert.equal(urlUtils.isAllowedCrawlUrl(route, 'https://site.test/home'), false, route);
   }
 });

@@ -30,6 +30,14 @@ if (!manifest.name || !manifest.version || !manifest.description) {
   console.error('Error: manifest missing name, version, or description.');
   process.exit(1);
 }
+if (manifest.name.length > 75) {
+  console.error('Error: manifest name exceeds 75 characters.');
+  process.exit(1);
+}
+if (manifest.description.length > 132) {
+  console.error('Error: manifest description exceeds 132 characters.');
+  process.exit(1);
+}
 if (manifest.host_permissions && manifest.host_permissions.includes('<all_urls>')) {
   console.error('Error: <all_urls> is not allowed for store release.');
   process.exit(1);

@@ -1,24 +1,29 @@
 // AgentCore: orchestrates the autonomous frontend exploration and audit loop (Section 18, 19, 20).
 // Controls the browser via safe tools, maintains exploration limits, and manages user pause/stop signals.
 
-import { getAdapter } from '../ai/adapters';
+import { AuditError, getAdapter } from '../ai/adapters';
 import { runAudit } from '../ai/analyzer';
+import { LOCAL_AUDIT_MODEL, LOCAL_AUDIT_PROVIDER, runLocalAudit } from '../ai/local-analyzer';
+import { dedupeIssues } from '../ai/schemas';
 import { captureScreenshot } from '../content/screenshot-manager';
 import { describeActionForUser } from './context-engine';
 import { StateManager } from './state-manager';
 import {
   MSG_EXECUTE_BROWSER_ACTION,
   MSG_GET_PAGE_OBSERVATION,
+  MSG_RESOLVE_TARGET,
   MSG_SCAN_FRONTEND,
   MSG_SET_ISSUE_MARKERS,
 } from '../shared/messages';
 import type {
   ActionResult,
+  AgentDecision,
   AgentDecisionContext,
   AgentLimits,
   AgentStatus,
   AIProviderConfig,
   AuditIssue,
+  AuditMode,
   AuditResult,
   BrowserAction,
   CompactPageState,
@@ -50,6 +55,10 @@ export interface AgentOutcome {
   statesVisited: StateRecord[];
   timeline: ExplorationStep[];
   hadScreenshot: boolean;
+  /** AI synthesis ran, or deterministic local rules were used instead. */
+  auditMode: AuditMode;
+  /** Shown when the final AI audit failed and local rules were substituted. */
+  fallbackNotice?: string;
 }
 
 export interface AgentCallbacks {
@@ -87,6 +96,11 @@ export class AgentCore {
   private pausePromise: Promise<void> | null = null;
   private resumeResolve: (() => void) | null = null;
   private shouldStop = false;
+  private latestScreenshot: string | null = null;
+  private decisionAbort: AbortController | null = null;
+  private finishSummary = '';
+  private finishAssessment = '';
+  private decisionFailureNotice = '';
 
   constructor(
     tabId: number,
@@ -144,6 +158,10 @@ export class AgentCore {
    */
   stop(): void {
     this.shouldStop = true;
+    // Cancel an in-flight decision request so Stop is responsive. The final
+    // synthesis still runs afterwards from the evidence already collected.
+    this.decisionAbort?.abort();
+    this.decisionAbort = null;
     if (this.status === 'paused' && this.resumeResolve) {
       this.resumeResolve();
     }
@@ -211,9 +229,9 @@ export class AgentCore {
     return res.result;
   }
 
-  private async syncMarkers(): Promise<void> {
+  private async syncMarkers(issues: AuditIssue[] = this.detectedIssues): Promise<void> {
     try {
-      const mapped = this.detectedIssues
+      const mapped = issues
         .filter((i) => i.selector)
         .map((i) => ({
           id: i.id,
@@ -239,6 +257,9 @@ export class AgentCore {
     this.shouldStop = false;
     this.timeline = [];
     this.detectedIssues = [];
+    this.latestScreenshot = null;
+    this.finishSummary = '';
+    this.finishAssessment = '';
     this.stateManager.reset();
 
     const adapter = getAdapter(this.config.format);
@@ -266,6 +287,7 @@ export class AgentCore {
     if (this.includeScreenshot) {
       try {
         initialScreenshot = await captureScreenshot(this.tabId, 1280);
+        this.latestScreenshot = initialScreenshot;
       } catch {
         initialScreenshot = null;
       }
@@ -301,7 +323,32 @@ export class AgentCore {
       this.emitProgress();
 
       // Ask AI Brain for next action (Section 4 & 5)
-      let decision = await adapter.decideNextAction(this.config, decisionContext);
+      this.decisionAbort?.abort();
+      const decisionAbort = new AbortController();
+      this.decisionAbort = decisionAbort;
+      let decision: AgentDecision;
+      try {
+        decision = await adapter.decideNextAction(this.config, decisionContext, decisionAbort.signal);
+      } catch (error) {
+        if (this.shouldStop) break;
+        const reason = error instanceof AuditError
+          ? error.details.reason
+          : error instanceof Error
+            ? error.message
+            : 'the provider did not return a valid action';
+        this.decisionFailureNotice = `AI exploration stopped after a provider decision failure (${reason}).`;
+        this.timeline.push({
+          stepNumber: this.currentStep,
+          action: { action: 'FINISH_AUDIT' },
+          description: this.decisionFailureNotice,
+          stateId: this.stateManager.getCurrentState()?.stateId ?? 'STATE-01',
+          timestamp: new Date().toISOString(),
+          result: { success: false, action: 'FINISH_AUDIT', reason: 'AI_DECISION_FAILED' },
+        });
+        break;
+      } finally {
+        if (this.decisionAbort === decisionAbort) this.decisionAbort = null;
+      }
       const action = decision.action;
 
       // Update action description
@@ -310,6 +357,8 @@ export class AgentCore {
 
       // Handle finish audit action
       if (action.action === 'FINISH_AUDIT') {
+        this.finishSummary = action.summary?.trim() ?? '';
+        this.finishAssessment = action.overallAssessment?.trim() ?? '';
         this.timeline.push({
           stepNumber: this.currentStep,
           action,
@@ -319,6 +368,33 @@ export class AgentCore {
           result: { success: true, action: 'FINISH_AUDIT' },
         });
         break;
+      }
+
+      // Screenshot requests capture the currently active tab once; content is
+      // only attached to the final AI audit when the user opted in.
+      if (action.action === 'SCREENSHOT') {
+        let captured = false;
+        if (this.includeScreenshot) {
+          try {
+            const shot = await captureScreenshot(this.tabId, 1280);
+            if (shot) {
+              this.latestScreenshot = shot;
+              captured = true;
+            }
+          } catch {
+            captured = false;
+          }
+        }
+        this.timeline.push({
+          stepNumber: this.currentStep,
+          action,
+          description: captured ? 'Captured the current viewport.' : 'Screenshot skipped (opt-in disabled or capture unavailable).',
+          stateId: this.stateManager.getCurrentState()?.stateId ?? 'STATE-01',
+          timestamp: new Date().toISOString(),
+          result: { success: captured, action: 'SCREENSHOT' },
+        });
+        this.emitProgress();
+        continue;
       }
 
       // Handle mark issue action
@@ -442,13 +518,15 @@ export class AgentCore {
 
     // Run structural scan for comprehensive background evidence
     let fullAnalysis: WebsiteAnalysis | undefined;
-    try {
-      const scanRes = await this.sendToTab<ScanResponse>(MSG_SCAN_FRONTEND, {}, 30000);
-      if (scanRes?.ok && scanRes.analysis) {
-        fullAnalysis = scanRes.analysis;
+    if (!this.shouldStop) {
+      try {
+        const scanRes = await this.sendToTab<ScanResponse>(MSG_SCAN_FRONTEND, {}, 30000);
+        if (scanRes?.ok && scanRes.analysis) {
+          fullAnalysis = scanRes.analysis;
+        }
+      } catch {
+        /* continue with accumulated state if scan fails */
       }
-    } catch {
-      /* continue with accumulated state if scan fails */
     }
 
     // If no full analysis was returned, synthesize one from currentState
@@ -464,29 +542,70 @@ export class AgentCore {
       hasHorizontalOverflow: currentState.responsiveSignals.hasHorizontalOverflow,
     };
 
-    // If no issues were marked during exploration or if full scan found extra defects,
-    // run analyzer to ensure no issues were missed
-    let finalAudit: AuditResult;
-    if (fullAnalysis && this.detectedIssues.length === 0) {
+    // Always attempt the full AI audit when structural evidence exists, even
+    // if issues were marked during exploration. Findings are merged and the
+    // marked selectors are verified against the current DOM first.
+    const markedIssues = await this.validateMarkedIssues(pageContext.url);
+    let auditMode: AuditMode = 'local';
+    let fallbackNotice: string | undefined;
+    let baseAudit: AuditResult | null = null;
+
+    if (fullAnalysis && !this.shouldStop) {
       try {
-        finalAudit = await runAudit(this.config, fullAnalysis, { screenshot: initialScreenshot });
-        this.detectedIssues = [...finalAudit.issues];
-      } catch {
-        finalAudit = this.buildFallbackAudit();
+        baseAudit = await runAudit(this.config, fullAnalysis, {
+          screenshot: this.latestScreenshot ?? initialScreenshot,
+        });
+        auditMode = 'ai';
+      } catch (error) {
+        const reason = error instanceof AuditError
+          ? error.details.reason
+          : error instanceof Error
+            ? error.message
+            : 'the provider did not return a usable response';
+        fallbackNotice = `The final AI audit failed (${reason}). Deterministic local rules and issues marked during exploration are shown instead.`;
       }
-    } else {
-      finalAudit = {
-        summary: `Autonomous frontend exploration inspected ${this.stateManager.getDistinctStateCount()} distinct UI states across ${this.currentStep} interaction steps, detecting ${this.detectedIssues.length} issues.`,
-        issues: [...this.detectedIssues],
-        potentialCleanup: [],
-        overallAssessment: this.buildOverallAssessment(),
-        statesInspectedCount: this.stateManager.getDistinctStateCount(),
-        interactionsTestedCount: this.currentStep,
-      };
+    } else if (this.shouldStop) {
+      fallbackNotice = 'The scan was stopped. The report was generated locally from evidence collected before cancellation; no further AI request was sent.';
     }
 
+    if (!baseAudit && fullAnalysis) {
+      try {
+        baseAudit = runLocalAudit(fullAnalysis);
+      } catch {
+        baseAudit = null;
+      }
+    }
+
+    if (!baseAudit) {
+      baseAudit = this.buildFallbackAudit(markedIssues);
+      fallbackNotice ??= 'The final structural scan could not run, so only issues marked during exploration are shown.';
+    }
+
+    const mergedIssues = dedupeIssues([...baseAudit.issues, ...markedIssues]);
+    this.detectedIssues = mergedIssues;
+    const summary = [this.finishSummary, baseAudit.summary]
+      .filter((part) => Boolean(part && part.trim()))
+      .join(' ')
+      .slice(0, 1200);
+    const overallAssessment = [
+      this.finishAssessment,
+      baseAudit.overallAssessment,
+      this.buildOverallAssessment(mergedIssues),
+    ]
+      .filter((part) => Boolean(part && part.trim()))
+      .join(' ')
+      .slice(0, 2400);
+    const finalAudit: AuditResult = {
+      ...baseAudit,
+      summary: summary || `Autonomous audit completed with ${mergedIssues.length} findings.`,
+      overallAssessment,
+      issues: mergedIssues,
+      statesInspectedCount: this.stateManager.getDistinctStateCount(),
+      interactionsTestedCount: this.currentStep,
+    };
+
     // Synchronize markers on real DOM
-    await this.syncMarkers();
+    await this.syncMarkers(finalAudit.issues);
 
     // Generate complete implementation-ready prompt (Section 35 & 36)
     const fixPrompt = adapter.buildFixPrompt(
@@ -501,11 +620,13 @@ export class AgentCore {
       audit: finalAudit,
       fixPrompt,
       page: pageContext,
-      providerName: this.config.name,
-      model: this.config.model,
+      providerName: auditMode === 'ai' ? this.config.name : LOCAL_AUDIT_PROVIDER,
+      model: auditMode === 'ai' ? this.config.model : LOCAL_AUDIT_MODEL,
       statesVisited: this.stateManager.getAllStates(),
       timeline: this.timeline,
-      hadScreenshot: Boolean(initialScreenshot),
+      hadScreenshot: auditMode === 'ai' && Boolean(this.latestScreenshot ?? initialScreenshot),
+      auditMode,
+      fallbackNotice,
     };
 
     this.status = 'completed';
@@ -516,10 +637,40 @@ export class AgentCore {
     return outcome;
   }
 
-  private buildFallbackAudit(): AuditResult {
+  /**
+   * Drops selectors that no longer resolve after exploration. AI-marked
+   * findings can outlive the DOM state in which they were observed.
+   */
+  private async validateMarkedIssues(pageUrl: string): Promise<AuditIssue[]> {
+    const validated: AuditIssue[] = [];
+    for (const issue of this.detectedIssues) {
+      let selector = issue.selector;
+      if (selector) {
+        try {
+          const res = await this.sendToTab<{ ok?: boolean; found?: boolean }>(
+            MSG_RESOLVE_TARGET,
+            { target: { selector } },
+            3000,
+          );
+          if (!res?.ok || !res.found) selector = undefined;
+        } catch {
+          selector = undefined;
+        }
+      }
+      validated.push({
+        ...issue,
+        selector,
+        element: selector ?? issue.element,
+        affectedUrls: issue.affectedUrls?.length ? issue.affectedUrls : [pageUrl],
+      });
+    }
+    return validated;
+  }
+
+  private buildFallbackAudit(issues: AuditIssue[] = this.detectedIssues): AuditResult {
     return {
       summary: `Autonomous audit completed across ${this.timeline.length} steps.`,
-      issues: [...this.detectedIssues],
+      issues: [...issues],
       potentialCleanup: [],
       overallAssessment: `Explored ${this.stateManager.getDistinctStateCount()} distinct UI states.`,
       statesInspectedCount: this.stateManager.getDistinctStateCount(),
@@ -527,12 +678,12 @@ export class AgentCore {
     };
   }
 
-  private buildOverallAssessment(): string {
-    const critical = this.detectedIssues.filter((i) => i.severity === 'critical').length;
-    const major = this.detectedIssues.filter((i) => i.severity === 'major' || i.severity === 'important').length;
-    const minor = this.detectedIssues.filter((i) => i.severity === 'minor').length;
-    const suggestions = this.detectedIssues.filter((i) => i.severity === 'suggestion' || i.severity === 'improvement').length;
+  private buildOverallAssessment(issues: AuditIssue[] = this.detectedIssues): string {
+    const critical = issues.filter((i) => i.severity === 'critical').length;
+    const major = issues.filter((i) => i.severity === 'major' || i.severity === 'important').length;
+    const minor = issues.filter((i) => i.severity === 'minor').length;
+    const suggestions = issues.filter((i) => i.severity === 'suggestion' || i.severity === 'improvement').length;
 
-    return `Autonomous audit concluded with ${this.detectedIssues.length} findings: ${critical} Critical, ${major} Major, ${minor} Minor, and ${suggestions} Suggestions. The agent navigated through ${this.stateManager.getDistinctStateCount()} distinct UI states and tested interactive components, navigation, and responsiveness.`;
+    return `Autonomous audit concluded with ${issues.length} findings: ${critical} Critical, ${major} Major, ${minor} Minor, and ${suggestions} Suggestions. The agent navigated through ${this.stateManager.getDistinctStateCount()} distinct UI states and tested interactive components, navigation, and responsiveness.`;
   }
 }

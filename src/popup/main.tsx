@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
-import { isScannableUrl } from '../shared/messages';
+import { MSG_RESTORE_OVERLAY, isScannableUrl } from '../shared/messages';
 import '../styles/globals.css';
 
 function Popup() {
@@ -23,11 +23,11 @@ function Popup() {
     const [tab] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
     if (tab?.id !== undefined) {
       try {
-        await chrome.tabs.sendMessage(tab.id, { type: 'INSPECTRA_TOGGLE_OVERLAY' });
+        await chrome.tabs.sendMessage(tab.id, { type: MSG_RESTORE_OVERLAY });
       } catch {
         try {
           await chrome.scripting.executeScript({ target: { tabId: tab.id }, files: ['content/overlay.js'] });
-          await chrome.tabs.sendMessage(tab.id, { type: 'INSPECTRA_TOGGLE_OVERLAY' });
+          await chrome.tabs.sendMessage(tab.id, { type: MSG_RESTORE_OVERLAY });
         } catch {
           // Silent fallback when the page is not ready or is restricted.
         }

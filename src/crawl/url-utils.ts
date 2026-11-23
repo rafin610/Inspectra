@@ -2,7 +2,9 @@ const EXCLUDED_PATH_PARTS = [
   /(?:^|\/)(?:logout|log[-_]out|signout|sign[-_]out)(?:[-_].*)?(?:\/|$)/i,
   /(?:^|\/)(?:delete|remove|destroy|deactivate|unsubscribe|cancel)(?:[-_].*)?(?:\/|$)/i,
   /(?:^|\/)(?:checkout|payments?|pay|purchase|orders?)(?:[-_].*)?(?:\/|$)/i,
+  /(?:^|\/)(?:login|log[-_]in|signin|sign[-_]in|signup|sign[-_]up|register|oauth|sso)(?:[-_].*)?(?:\/|$)/i,
 ];
+const NON_HTML_FILE = /\.(?:pdf|zip|rar|7z|tar|gz|exe|dmg|pkg|iso|jpg|jpeg|png|gif|svg|webp|avif|ico|mp3|mp4|wav|mov|webm|woff2?|ttf|eot|css|js|json|xml|csv|docx?|xlsx?|pptx?)$/i;
 const SENSITIVE_QUERY_KEYS = /^(?:key|api[_-]?key|token|access[_-]?token|refresh[_-]?token|id[_-]?token|auth|authorization|session(?:id)?|password|passwd|secret|signature|code)$/i;
 
 export function sanitizeReportedUrl(value: string): string {
@@ -84,6 +86,7 @@ export function isAllowedCrawlUrl(
   const url = new URL(normalized);
   const root = new URL(start);
   if (url.origin !== root.origin) return false;
+  if (NON_HTML_FILE.test(url.pathname)) return false;
   if (EXCLUDED_PATH_PARTS.some((pattern) => pattern.test(url.pathname))) return false;
   if (excludePatterns.slice(0, 30).some((pattern) => matchesPattern(normalized, pattern.slice(0, 200)))) return false;
   const includes = includePatterns.slice(0, 30);

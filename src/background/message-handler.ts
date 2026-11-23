@@ -3,7 +3,6 @@ import { isScannableUrl } from '../shared/messages';
 // Background lifecycle for the floating overlay experience.
 // The page overlay stays inside the web page; the toolbar button only toggles it.
 
-const MSG_TOGGLE_OVERLAY = 'INSPECTRA_TOGGLE_OVERLAY';
 const MSG_CLOSE_OVERLAY = 'INSPECTRA_CLOSE_OVERLAY';
 const MSG_MINIMIZE_OVERLAY = 'INSPECTRA_MINIMIZE_OVERLAY';
 const MSG_RESTORE_OVERLAY = 'INSPECTRA_RESTORE_OVERLAY';
@@ -12,26 +11,6 @@ const MSG_RESTORE_OVERLAY = 'INSPECTRA_RESTORE_OVERLAY';
  *  must be relayed to the active tab's content script (overlay.ts). */
 const RELAY_TYPES = new Set([MSG_CLOSE_OVERLAY, MSG_MINIMIZE_OVERLAY, MSG_RESTORE_OVERLAY]);
 
-function showRestrictedBadge(tabId: number) {
-  try {
-    void chrome.action.setBadgeText({ tabId, text: '!' });
-    void chrome.action.setBadgeBackgroundColor({ tabId, color: '#e0a84b' });
-    void chrome.action.setTitle({
-      tabId,
-      title: 'Inspectra cannot run on restricted browser pages (e.g. Chrome Web Store or internal pages).',
-    });
-    setTimeout(() => {
-      try {
-        void chrome.action.setBadgeText({ tabId, text: '' });
-      } catch {
-        /* ignore */
-      }
-    }, 3500);
-  } catch {
-    /* ignore */
-  }
-}
-
 export function registerLifecycle() {
   chrome.runtime.onInstalled.addListener((details) => {
     if (details.reason === 'install') {
@@ -39,23 +18,8 @@ export function registerLifecycle() {
     }
   });
 
-  chrome.action.onClicked.addListener(async (tab) => {
-    if (tab.id === undefined) return;
-    if (tab.url && !isScannableUrl(tab.url)) {
-      showRestrictedBadge(tab.id);
-      return;
-    }
-    try {
-      await chrome.tabs.sendMessage(tab.id, { type: MSG_TOGGLE_OVERLAY });
-    } catch {
-      try {
-        await chrome.scripting.executeScript({ target: { tabId: tab.id }, files: ['content/overlay.js'] });
-        await chrome.tabs.sendMessage(tab.id, { type: MSG_TOGGLE_OVERLAY });
-      } catch {
-        showRestrictedBadge(tab.id);
-      }
-    }
-  });
+  // The toolbar popup is the primary entry point (manifest default_popup).
+  // It asks the page's overlay content script to open the auditor panel.
 
   const updateTabState = async (tabId: number, url?: string) => {
     try {

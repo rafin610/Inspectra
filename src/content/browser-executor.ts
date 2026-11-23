@@ -57,17 +57,14 @@ export function resolveTarget(target: ActionTarget): Element | null {
     for (const cand of candidates) {
       if (!isElementVisible(cand)) continue;
       const candRole = (semanticRole(cand) ?? cand.getAttribute('role') ?? cand.tagName.toLowerCase()).toLowerCase();
-      const candName = (
-        cand.getAttribute('aria-label') ||
-        cand.getAttribute('title') ||
-        cand.textContent ||
-        ''
-      )
-        .toLowerCase()
-        .trim();
+      const candName = accessibleName(cand).toLowerCase().trim();
 
       const roleMatches = !targetRole || candRole === targetRole || (targetRole === 'button' && cand.tagName.toLowerCase() === 'button');
-      const nameMatches = !targetName || candName === targetName || candName.includes(targetName);
+      const nameMatches =
+        !targetName ||
+        candName === targetName ||
+        candName.includes(targetName) ||
+        (candName.length > 0 && targetName.includes(candName) && candName.length > 2);
 
       if (roleMatches && nameMatches) {
         return cand;
@@ -102,6 +99,35 @@ export function resolveTarget(target: ActionTarget): Element | null {
   }
 
   return null;
+}
+
+function accessibleName(el: Element): string {
+  const labelledBy = el.getAttribute('aria-labelledby');
+  const labelRefs = labelledBy
+    ? labelledBy
+        .split(/\s+/)
+        .map((id) => document.getElementById(id)?.textContent ?? '')
+        .join(' ')
+    : '';
+  const id = el.getAttribute('id');
+  const explicitLabel = id
+    ? (document.querySelector(`label[for="${CSS.escape(id)}"]`)?.textContent ?? '')
+    : '';
+  const wrappingLabel = el.closest('label')?.textContent ?? '';
+  return [
+    el.getAttribute('aria-label'),
+    labelRefs,
+    explicitLabel,
+    wrappingLabel,
+    el.getAttribute('title'),
+    el.textContent,
+    el.querySelector('img[alt]')?.getAttribute('alt'),
+  ]
+    .filter((value): value is string => typeof value === 'string' && value.trim().length > 0)
+    .join(' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 160);
 }
 
 function isElementVisible(el: Element): boolean {
@@ -206,10 +232,12 @@ export function computeStateFingerprint(): string {
   const url = sanitizeReportedUrl(location.href);
   const scrollY = Math.round(window.scrollY / 200) * 200;
   const openModals = Array.from(document.querySelectorAll('dialog[open], [role="dialog"]:not([hidden]), [aria-modal="true"]'))
+    .filter((element) => isElementVisible(element))
     .map((m) => m.id || m.tagName)
     .sort()
     .join(',');
   const openMenus = Array.from(document.querySelectorAll('[aria-expanded="true"], .dropdown.show, .menu.open, .is-active'))
+    .filter((element) => isElementVisible(element))
     .map((m) => m.id || m.className)
     .sort()
     .join(',');
@@ -261,7 +289,9 @@ export function getCompactPageObservation(): CompactPageState {
       rect: el.rect,
       isInteractive: true,
       priorityCategory: category,
-      disabled: false,
+      disabled:
+        rawEl?.hasAttribute('disabled') === true ||
+        rawEl?.getAttribute('aria-disabled') === 'true',
     });
   }
 

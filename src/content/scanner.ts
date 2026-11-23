@@ -20,6 +20,7 @@ import type { ActionTarget, BrowserAction, PageInfo, PerformanceSummary, ScanRes
 import { sanitizeReportedUrl } from '../crawl/url-utils';
 import { executeBrowserAction, getCompactPageObservation, resolveTarget } from './browser-executor';
 import { collectElements, detectFramework } from './dom-scanner';
+import { resetSelectorCache } from './element-scanner';
 import { analyzeLayout } from './layout-scanner';
 import { analyzeResponsive } from './responsive-scanner';
 import {
@@ -93,6 +94,16 @@ function collectPageInfo(): PageInfo {
     /* ignore */
   }
   const overflowPx = Math.max(0, scrollWidth - window.innerWidth);
+  let hasHorizontalOverflow = overflowPx > 2;
+  try {
+    const rootOverflow = window.getComputedStyle(document.documentElement).overflowX;
+    const bodyOverflow = document.body ? window.getComputedStyle(document.body).overflowX : 'visible';
+    if ([rootOverflow, bodyOverflow].some((value) => value === 'hidden' || value === 'clip')) {
+      hasHorizontalOverflow = false;
+    }
+  } catch {
+    /* keep the measured value */
+  }
   return {
     url: sanitizeReportedUrl(location.href),
     title: document.title.slice(0, 200),
@@ -102,7 +113,7 @@ function collectPageInfo(): PageInfo {
     scrollWidth,
     scrollHeight,
     bodyScrollWidth,
-    hasHorizontalOverflow: overflowPx > 2,
+    hasHorizontalOverflow,
     framework: fw.name,
     frameworkConfidence: fw.confidence,
   };
@@ -113,6 +124,9 @@ function discoverLinks(): string[] {
   for (const anchor of Array.from(document.querySelectorAll('a[href]'))) {
     if (links.size >= 300) break;
     try {
+      if (anchor.hasAttribute('download')) continue;
+      const rawHref = anchor.getAttribute('href')?.trim() ?? '';
+      if (!rawHref || rawHref.startsWith('#')) continue;
       const url = new URL((anchor as HTMLAnchorElement).href, location.href);
       if (!['http:', 'https:'].includes(url.protocol)) continue;
       url.hash = '';
@@ -149,24 +163,34 @@ function collectPerformanceSummary(): PerformanceSummary {
   }
 }
 
+let scanInProgress = false;
+
 async function runScan(): Promise<WebsiteAnalysis> {
-  await waitForStable();
-  const elements = collectElements();
-  const layoutA = analyzeLayout(elements);
-  const responsive = analyzeResponsive(elements);
-  const visibility = analyzeVisibilitySignals(elements);
-  return {
-    page: collectPageInfo(),
-    elementCount: elements.length,
-    elements,
-    layoutSignals: [...layoutA, ...visibility].slice(0, 120),
-    responsive,
-    typography: summarizeTypography(elements),
-    visual: summarizeVisuals(elements),
-    clutter: detectClutter(elements),
-    collectedAt: new Date().toISOString(),
-    performance: collectPerformanceSummary(),
-  };
+  if (scanInProgress) throw new Error('A scan is already running on this page.');
+  scanInProgress = true;
+  try {
+    await waitForStable();
+    // Selector cache is invalidated by DOM changes between scans.
+    resetSelectorCache();
+    const elements = collectElements();
+    const layoutA = analyzeLayout(elements);
+    const responsive = analyzeResponsive(elements);
+    const visibility = analyzeVisibilitySignals(elements);
+    return {
+      page: collectPageInfo(),
+      elementCount: elements.length,
+      elements,
+      layoutSignals: [...layoutA, ...visibility].slice(0, 120),
+      responsive,
+      typography: summarizeTypography(elements),
+      visual: summarizeVisuals(elements),
+      clutter: detectClutter(elements),
+      collectedAt: new Date().toISOString(),
+      performance: collectPerformanceSummary(),
+    };
+  } finally {
+    scanInProgress = false;
+  }
 }
 
 interface MarkerIssue {
@@ -191,6 +215,8 @@ let markerEntries: MarkerEntry[] = [];
 let markerResizeObserver: ResizeObserver | null = null;
 let markerMutationObserver: MutationObserver | null = null;
 let markerFrame = 0;
+let markerTimer = 0;
+let lastMarkerPaint = 0;
 
 function showScanIndicator(label: string): void {
   let indicator = document.getElementById(SCAN_INDICATOR_ID);
@@ -223,6 +249,9 @@ function clearScanIndicator(): void {
 function clearMarkers(): void {
   if (markerFrame) cancelAnimationFrame(markerFrame);
   markerFrame = 0;
+  if (markerTimer) window.clearTimeout(markerTimer);
+  markerTimer = 0;
+  lastMarkerPaint = 0;
   markerResizeObserver?.disconnect();
   markerMutationObserver?.disconnect();
   markerResizeObserver = null;
@@ -238,9 +267,20 @@ function clearMarkers(): void {
 }
 
 function scheduleMarkerUpdate(): void {
-  if (markerFrame) return;
+  if (markerFrame || markerTimer) return;
+  // Mutation-heavy SPAs can fire many times per second. Coalesce layout reads
+  // to at most once every ~80ms so markers cannot cause a read loop.
+  const elapsed = performance.now() - lastMarkerPaint;
+  if (elapsed < 80) {
+    markerTimer = window.setTimeout(() => {
+      markerTimer = 0;
+      scheduleMarkerUpdate();
+    }, 80 - elapsed);
+    return;
+  }
   markerFrame = requestAnimationFrame(() => {
     markerFrame = 0;
+    lastMarkerPaint = performance.now();
     if (!document.getElementById('inspectra-floating-overlay-host')) {
       clearMarkers();
       return;

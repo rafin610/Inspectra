@@ -20,6 +20,37 @@ const RELEVANT_SELECTOR = [
   '.card', '.btn', '.button', '.cta', '.hero', '.navbar', '.menu',
 ].join(',');
 
+function readAncestorOverflow(
+  el: Element,
+  rect: DOMRect,
+  styleCache: Map<Element, CSSStyleDeclaration>,
+): { clipped: boolean; scrollContainer: boolean } {
+  let clipped = false;
+  let scrollContainer = false;
+  let parent = el.parentElement;
+  let depth = 0;
+  while (parent && depth < 10) {
+    depth += 1;
+    try {
+      const style = styleCache.get(parent) ?? window.getComputedStyle(parent);
+      styleCache.set(parent, style);
+      const overflowX = style.overflowX;
+      if (overflowX === 'auto' || overflowX === 'scroll' || overflowX === 'overlay') {
+        scrollContainer = true;
+      }
+      const clipsX = overflowX === 'hidden' || overflowX === 'clip';
+      if (clipsX) {
+        const parentRect = parent.getBoundingClientRect();
+        if (rect.left < parentRect.left - 1 || rect.right > parentRect.right + 1) clipped = true;
+      }
+    } catch {
+      /* detached ancestor */
+    }
+    parent = parent.parentElement;
+  }
+  return { clipped, scrollContainer };
+}
+
 export function collectElements(): ScannedElement[] {
   const out: ScannedElement[] = [];
   let nodes: NodeListOf<Element>;
@@ -28,15 +59,24 @@ export function collectElements(): ScannedElement[] {
   } catch {
     return out;
   }
+  const ancestorStyles = new Map<Element, CSSStyleDeclaration>();
+  let inspected = 0;
+  // Reading computed style + layout is the expensive part. Bound the raw
+  // candidate walk independently of the output cap so very large DOMs cannot
+  // stall the page even when most nodes are hidden.
+  const MAX_INSPECTED = 1800;
 
   for (const el of Array.from(nodes)) {
-    if (out.length >= MAX_ELEMENTS) break;
+    if (out.length >= MAX_ELEMENTS || inspected >= MAX_INSPECTED) break;
+    inspected += 1;
     try {
-      if (!isProbablyVisible(el)) continue;
       const htmlEl = el as HTMLElement;
+      const computed = window.getComputedStyle(htmlEl);
       const rect = htmlEl.getBoundingClientRect();
+      if (!isProbablyVisible(el, computed, rect)) continue;
       const selector = buildSelector(el);
       const parent = el.parentElement ? buildSelector(el.parentElement) : undefined;
+      const ancestorOverflow = readAncestorOverflow(el, rect, ancestorStyles);
       out.push({
         tag: el.tagName.toLowerCase(),
         role: semanticRole(el),
@@ -49,10 +89,12 @@ export function collectElements(): ScannedElement[] {
         },
         visible: true,
         text: safeText(el, MAX_TEXT_LEN),
-        styles: readStyles(el),
-        overflow: readOverflow(el),
+        styles: readStyles(el, computed),
+        overflow: readOverflow(el, computed),
         parentSelector: parent,
-        isInteractive: isInteractive(el),
+        isInteractive: isInteractive(el, computed),
+        clippedByAncestor: ancestorOverflow.clipped,
+        inScrollContainer: ancestorOverflow.scrollContainer,
       });
     } catch {
       continue;

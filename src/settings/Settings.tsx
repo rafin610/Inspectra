@@ -99,9 +99,9 @@ export default function Settings({ onChanged }: { onChanged?: () => void }) {
 function inferChoice(config: AIProviderConfig | null): ProviderChoice {
   if (!config) return 'gemini';
   if (config.format === 'gemini-native') return 'gemini';
+  if (config.format === 'custom') return 'custom';
   if (config.name.toLowerCase().includes('openrouter')) return 'openrouter';
   if (config.name.toLowerCase().includes('openai')) return 'openai';
-  if (config.format === 'custom') return 'custom';
   return 'openai';
 }
 
@@ -264,6 +264,15 @@ function ProviderList({
           Using <span className="font-semibold">{active.name}</span> · <span className="font-mono">{active.model || '(no model set)'}</span>
         </p>
       )}
+
+      <div className="in-well rounded-lg px-3 py-2.5 text-[11px] leading-relaxed">
+        <p className="font-semibold text-[var(--in-text)]">Data handling</p>
+        <p className="in-caption mt-0.5">
+          API keys are kept in <span className="font-mono">chrome.storage.local</span> for this Chrome profile and
+          are not encrypted at rest. During an AI scan, compact rendered-page evidence (and an optional screenshot
+          if enabled) is sent directly to the selected provider endpoint. Local-rules scans send nothing.
+        </p>
+      </div>
     </div>
   );
 }
@@ -280,6 +289,7 @@ function ProviderForm({
   onSaved: () => void | Promise<void>;
 }) {
   const [name, setName] = useState(initial?.name ?? defaultName(choice));
+  const [draftId] = useState(() => initial?.id ?? newProviderId());
   const [format, setFormat] = useState<AIAdapterFormat>(initial?.format ?? defaultFormat(choice));
   const [endpoint, setEndpoint] = useState(initial?.endpoint ?? '');
   const [keyInput, setKeyInput] = useState('');
@@ -298,13 +308,13 @@ function ProviderForm({
   const showProviderName = choice !== 'custom' || !initial;
 
   const draft = useMemo<AIProviderConfig>(() => ({
-    id: initial?.id ?? newProviderId(),
+    id: draftId,
     name: name.trim() || defaultName(choice),
     format,
     endpoint: endpoint.trim() || defaultEndpointForChoice(choice),
     apiKey: keyInput ? keyInput : hasStoredKey ? (initial?.apiKey ?? '') : '',
     model: model.trim(),
-  }), [choice, endpoint, format, hasStoredKey, initial, keyInput, model, name]);
+  }), [choice, draftId, endpoint, format, hasStoredKey, initial, keyInput, model, name]);
 
   async function handleFetchModels() {
     setFetchState('loading');
@@ -386,6 +396,7 @@ function ProviderForm({
           >
             <option value="openai-compatible">OpenAI Compatible</option>
             <option value="gemini-native">Gemini Native</option>
+            <option value="custom">Custom (OpenAI Compatible)</option>
           </select>
         </div>
       )}

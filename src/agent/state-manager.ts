@@ -6,6 +6,7 @@ import type { CompactPageState, StateRecord } from '../shared/types';
 export class StateManager {
   private states: StateRecord[] = [];
   private visitedFingerprints = new Map<string, number>(); // fingerprint -> visit count
+  private byFingerprint = new Map<string, StateRecord>();
   private consecutiveRepeats = 0;
 
   /**
@@ -14,6 +15,7 @@ export class StateManager {
   reset(): void {
     this.states = [];
     this.visitedFingerprints.clear();
+    this.byFingerprint.clear();
     this.consecutiveRepeats = 0;
   }
 
@@ -66,6 +68,17 @@ export class StateManager {
 
     this.visitedFingerprints.set(fingerprint, previousVisitCount + 1);
 
+    const known = this.byFingerprint.get(fingerprint);
+    if (known) {
+      // Revisiting a state must not inflate the "distinct states explored"
+      // count or allocate a new state id.
+      return {
+        record: known,
+        isNewState: false,
+        consecutiveRepeatCount: this.consecutiveRepeats,
+      };
+    }
+
     const stateNumber = this.states.length + 1;
     const stateId = `STATE-${String(stateNumber).padStart(2, '0')}`;
     const title = this.deriveStateTitle(pageState, triggeringAction);
@@ -83,6 +96,7 @@ export class StateManager {
     };
 
     this.states.push(record);
+    this.byFingerprint.set(fingerprint, record);
 
     return {
       record,

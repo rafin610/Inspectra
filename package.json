@@ -1,7 +1,7 @@
 {
   "name": "frontend-ai-auditor",
   "private": true,
-  "version": "2.0.0",
+  "version": "2.0.1",
   "description": "Inspectra — AI website UI auditor for frontend layout, responsive design, accessibility signals, and coding prompts.",
   "type": "module",
   "keywords": [

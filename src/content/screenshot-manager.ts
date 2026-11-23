@@ -19,12 +19,20 @@ export async function captureScreenshot(expectedTabId: number, maxWidth = 1280):
 
 function downscale(dataUrl: string, maxWidth: number): Promise<string | null> {
   return new Promise((resolve) => {
+    let settled = false;
+    const finish = (value: string | null) => {
+      if (settled) return;
+      settled = true;
+      resolve(value);
+    };
+    const timeout = window.setTimeout(() => finish(null), 2500);
     try {
       const img = new Image();
       img.onload = () => {
         try {
           if (img.width <= maxWidth) {
-            resolve(dataUrl);
+            window.clearTimeout(timeout);
+            finish(dataUrl);
             return;
           }
           const scale = maxWidth / img.width;
@@ -33,19 +41,26 @@ function downscale(dataUrl: string, maxWidth: number): Promise<string | null> {
           canvas.height = Math.round(img.height * scale);
           const ctx = canvas.getContext('2d');
           if (!ctx) {
-            resolve(dataUrl);
+            window.clearTimeout(timeout);
+            finish(dataUrl);
             return;
           }
           ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
-          resolve(canvas.toDataURL('image/jpeg', 0.6));
+          window.clearTimeout(timeout);
+          finish(canvas.toDataURL('image/jpeg', 0.6));
         } catch {
-          resolve(null);
+          window.clearTimeout(timeout);
+          finish(null);
         }
       };
-      img.onerror = () => resolve(null);
+      img.onerror = () => {
+        window.clearTimeout(timeout);
+        finish(null);
+      };
       img.src = dataUrl;
     } catch {
-      resolve(null);
+      window.clearTimeout(timeout);
+      finish(null);
     }
   });
 }

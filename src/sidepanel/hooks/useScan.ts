@@ -1,10 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { AgentCore, type AgentProgress } from '../../agent/agent-core';
-import { AuditError, ConfigError, getAdapter } from '../../ai/adapters';
+import { AuditError, CancelledError, ConfigError, getAdapter } from '../../ai/adapters';
 import { runAudit } from '../../ai/analyzer';
+import { LOCAL_AUDIT_MODEL, LOCAL_AUDIT_PROVIDER, runLocalAudit } from '../../ai/local-analyzer';
 import { captureScreenshot } from '../../content/screenshot-manager';
 import { isAllowedCrawlUrl, normalizeCrawlUrl, sanitizeReportedUrl } from '../../crawl/url-utils';
 import { getActiveProvider, loadAIStore, scanBlockers, setActiveProvider } from '../../settings/storage';
+import { redactSecrets } from '../../shared/redaction';
 import {
   MSG_CLEAR_ISSUE_MARKERS,
   MSG_FOCUS_ISSUE,
@@ -18,6 +20,7 @@ import {
 import type {
   AIProviderConfig,
   AuditIssue,
+  AuditMode,
   AuditResult,
   CrawlSummary,
   ExplorationStep,
@@ -30,11 +33,7 @@ import type {
 
 export type ScanStage =
   | 'idle'
-  | 'reading'
-  | 'inspecting'
-  | 'layout'
-  | 'responsive'
-  | 'visual'
+  | 'scanning'
   | 'analyzing'
   | 'exploring'
   | 'crawling'
@@ -42,12 +41,8 @@ export type ScanStage =
   | 'error';
 
 export const STAGE_LABELS: { stage: ScanStage; label: string }[] = [
-  { stage: 'reading', label: 'Reading page structure' },
-  { stage: 'inspecting', label: 'Inspecting visible elements' },
-  { stage: 'layout', label: 'Analyzing layout' },
-  { stage: 'responsive', label: 'Checking responsive behavior' },
-  { stage: 'visual', label: 'Analyzing visual design' },
-  { stage: 'analyzing', label: 'Preparing AI analysis' },
+  { stage: 'scanning', label: 'Inspecting rendered page evidence' },
+  { stage: 'analyzing', label: 'Building the audit report' },
 ];
 
 export interface ScanOutcome {
@@ -57,6 +52,8 @@ export interface ScanOutcome {
   providerName: string;
   model: string;
   hadScreenshot: boolean;
+  auditMode: AuditMode;
+  fallbackNotice?: string;
   statesVisited?: StateRecord[];
   timeline?: ExplorationStep[];
   crawlSummary?: CrawlSummary;
@@ -100,6 +97,88 @@ export type AIStatus =
   | { kind: 'ready'; active: AIProviderConfig; all: AIProviderConfig[] }
   | { kind: 'incomplete'; blockers: string[]; hasProviders: boolean; all: AIProviderConfig[] }
   | { kind: 'none'; all: AIProviderConfig[] };
+
+const LOCAL_PROVIDER_CONFIG: AIProviderConfig = {
+  id: 'inspectra-local-rules',
+  name: LOCAL_AUDIT_PROVIDER,
+  format: 'openai-compatible',
+  endpoint: '',
+  apiKey: '',
+  model: LOCAL_AUDIT_MODEL,
+};
+
+interface AnalyzedEvidence {
+  audit: AuditResult;
+  providerName: string;
+  model: string;
+  auditMode: AuditMode;
+  hadScreenshot: boolean;
+  fallbackNotice?: string;
+  promptConfig: AIProviderConfig;
+}
+
+function localReason(active: AIProviderConfig | null, blockers: string[]): string {
+  if (!active) {
+    return 'No AI provider is configured. This report was produced locally by deterministic rules; no page evidence left your browser.';
+  }
+  return `The AI provider configuration is incomplete (${blockers[0] ?? 'missing settings'}). This report was produced locally by deterministic rules; no page evidence was sent to the provider.`;
+}
+
+/**
+ * Runs the configured AI audit, or falls back to deterministic local rules
+ * when no usable provider exists or the provider request fails. The UI always
+ * receives an explicit mode and fallback notice so local output is never
+ * presented as an AI review.
+ */
+async function analyzeEvidence(
+  config: AIProviderConfig | null,
+  analysis: WebsiteAnalysis,
+  options: { screenshot?: string | null; signal?: AbortSignal; reason?: string },
+): Promise<AnalyzedEvidence> {
+  if (config) {
+    try {
+      const audit = await runAudit(config, analysis, {
+        screenshot: options.screenshot,
+        signal: options.signal,
+      });
+      return {
+        audit,
+        providerName: config.name,
+        model: config.model,
+        auditMode: 'ai',
+        hadScreenshot: Boolean(options.screenshot),
+        promptConfig: config,
+      };
+    } catch (error) {
+      if (error instanceof CancelledError) throw error;
+      const rawReason = error instanceof AuditError
+        ? error.details.reason
+        : error instanceof Error
+          ? error.message
+          : 'the provider did not return a usable response';
+      const reason = redactSecrets(rawReason, config.apiKey).slice(0, 260);
+      return {
+        audit: runLocalAudit(analysis),
+        providerName: LOCAL_AUDIT_PROVIDER,
+        model: LOCAL_AUDIT_MODEL,
+        auditMode: 'local',
+        hadScreenshot: false,
+        fallbackNotice: `AI analysis failed (${reason || 'unknown error'}). This report was generated locally by deterministic rules instead.`,
+        promptConfig: LOCAL_PROVIDER_CONFIG,
+      };
+    }
+  }
+
+  return {
+    audit: runLocalAudit(analysis),
+    providerName: LOCAL_AUDIT_PROVIDER,
+    model: LOCAL_AUDIT_MODEL,
+    auditMode: 'local',
+    hadScreenshot: false,
+    fallbackNotice: options.reason ?? localReason(null, []),
+    promptConfig: LOCAL_PROVIDER_CONFIG,
+  };
+}
 
 function sendToTab<T>(tabId: number, type: string, timeoutMs = 45000, payload: Record<string, unknown> = {}): Promise<T> {
   return new Promise((resolve, reject) => {
@@ -170,6 +249,7 @@ function navigateTabAndWait(tabId: number, url: string, timeoutMs = 18000): Prom
   return new Promise((resolve, reject) => {
     let settled = false;
     let sawLoading = false;
+    const expected = normalizeCrawlUrl(url, url);
     const timer = window.setTimeout(() => finish(new Error('Page load timed out.')), timeoutMs);
     const onUpdated = (updatedId: number, changeInfo: chrome.tabs.TabChangeInfo) => {
       if (updatedId !== tabId) return;
@@ -195,7 +275,7 @@ function navigateTabAndWait(tabId: number, url: string, timeoutMs = 18000): Prom
     chrome.tabs.onRemoved.addListener(onRemoved);
     void chrome.tabs.update(tabId, { url }).then((tab) => {
       if (tab.status === 'loading') sawLoading = true;
-      if (tab.status === 'complete' && tab.url && normalizeCrawlUrl(tab.url, url) === normalizeCrawlUrl(url, url)) {
+      if (tab.status === 'complete' && tab.url && normalizeCrawlUrl(tab.url, url) === expected) {
         finish();
       }
     }).catch((error: unknown) => {
@@ -206,6 +286,15 @@ function navigateTabAndWait(tabId: number, url: string, timeoutMs = 18000): Prom
 
 function consolidateIssues(audit: AuditResult, scannedUrls: string[]): AuditResult {
   const grouped = new Map<string, AuditResult['issues'][number]>();
+  const severityRank: Record<AuditIssue['severity'], number> = {
+    critical: 0,
+    major: 1,
+    important: 1,
+    minor: 2,
+    suggestion: 3,
+    improvement: 3,
+    'potential-cleanup': 3,
+  };
   for (const issue of audit.issues) {
     const key = `${issue.category}|${issue.selector ?? ''}|${issue.title.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim()}`;
     const existing = grouped.get(key);
@@ -213,18 +302,27 @@ function consolidateIssues(audit: AuditResult, scannedUrls: string[]): AuditResu
     if (!existing) {
       grouped.set(key, {
         ...issue,
-        affectedUrls: urls.length ? urls : [scannedUrls[0]],
+        affectedUrls: urls.length ? urls : (scannedUrls[0] ? [scannedUrls[0]] : undefined),
         occurrenceCount: Math.max(issue.occurrenceCount ?? 1, urls.length || 1),
       });
       continue;
     }
     const mergedUrls = [...new Set([...(existing.affectedUrls ?? []), ...urls])];
-    existing.affectedUrls = mergedUrls;
+    existing.affectedUrls = mergedUrls.length ? mergedUrls : undefined;
     existing.occurrenceCount = mergedUrls.length || Math.max(existing.occurrenceCount ?? 1, issue.occurrenceCount ?? 1);
     if (issue.confidence > existing.confidence) {
       existing.evidence = issue.evidence;
       existing.confidence = issue.confidence;
     }
+    existing.severity = severityRank[issue.severity] < severityRank[existing.severity]
+      ? issue.severity
+      : existing.severity;
+    if (issue.suggestedFix.length > existing.suggestedFix.length) {
+      existing.suggestedFix = issue.suggestedFix;
+    }
+    existing.recommendedFix = existing.recommendedFix.length >= issue.recommendedFix.length
+      ? existing.recommendedFix
+      : issue.recommendedFix;
   }
   return { ...audit, issues: [...grouped.values()] };
 }
@@ -242,41 +340,61 @@ export function useScan() {
   // Autonomous Agent State
   const [agentProgress, setAgentProgress] = useState<AgentProgress | null>(null);
   const agentRef = useRef<AgentCore | null>(null);
-  const timerRef = useRef<number | null>(null);
   const scanTabRef = useRef<number | null>(null);
+  const markerTabRef = useRef<number | null>(null);
   const stopCrawlRef = useRef(false);
   const pausedCrawlRef = useRef(false);
   const pausePromiseRef = useRef<Promise<void> | null>(null);
   const resumeCrawlRef = useRef<(() => void) | null>(null);
   const quickGlowTabRef = useRef<number | null>(null);
   const retryRef = useRef<() => void>(() => undefined);
+  const busyRef = useRef(false);
+  const runIdRef = useRef(0);
+  const abortRef = useRef<AbortController | null>(null);
 
-    useEffect(() => () => {
-      stopCrawlRef.current = true;
-      resumeCrawlRef.current?.();
-      const quickTabId = quickGlowTabRef.current;
-      quickGlowTabRef.current = null;
-      if (quickTabId !== null) void clearScanIndicator(quickTabId);
-      const tabId = scanTabRef.current;
-      scanTabRef.current = null;
-      if (tabId !== null) void chrome.tabs.remove(tabId).catch(() => undefined);
-    }, []);
+  useEffect(() => () => {
+    runIdRef.current += 1;
+    busyRef.current = false;
+    abortRef.current?.abort();
+    abortRef.current = null;
+    stopCrawlRef.current = true;
+    resumeCrawlRef.current?.();
+    agentRef.current?.stop();
+    agentRef.current = null;
+    const quickTabId = quickGlowTabRef.current;
+    quickGlowTabRef.current = null;
+    if (quickTabId !== null) void clearScanIndicator(quickTabId);
+    const tabId = scanTabRef.current;
+    scanTabRef.current = null;
+    if (tabId !== null) void chrome.tabs.remove(tabId).catch(() => undefined);
+  }, []);
 
-    useEffect(() => {
-      const onUpdated = (tabId: number, changeInfo: chrome.tabs.TabChangeInfo) => {
-        if (tabId === quickGlowTabRef.current && (changeInfo.url || changeInfo.status === 'loading')) {
-          quickGlowTabRef.current = null;
-          void clearScanIndicator(tabId);
-        }
-      };
-      chrome.tabs.onUpdated.addListener(onUpdated);
-      return () => chrome.tabs.onUpdated.removeListener(onUpdated);
-    }, []);
+  useEffect(() => {
+    const onUpdated = (tabId: number, changeInfo: chrome.tabs.TabChangeInfo) => {
+      if (tabId === quickGlowTabRef.current && (changeInfo.url || changeInfo.status === 'loading')) {
+        quickGlowTabRef.current = null;
+        void clearScanIndicator(tabId);
+      }
+      // Markers belong to the page that was audited; never draw them on a
+      // different document after a navigation.
+      if (tabId === markerTabRef.current && (changeInfo.url || changeInfo.status === 'loading')) {
+        markerTabRef.current = -1;
+      }
+    };
+    chrome.tabs.onUpdated.addListener(onUpdated);
+    return () => chrome.tabs.onUpdated.removeListener(onUpdated);
+  }, []);
 
   const sendMarkerMessage = useCallback(async (type: string, payload: Record<string, unknown> = {}) => {
     try {
-      const [tab] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
-      if (tab?.id !== undefined) await sendToTab(tab.id, type, 3000, payload);
+      const known = markerTabRef.current;
+      if (known === -1) return;
+      let tabId = known;
+      if (tabId === null) {
+        const [tab] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
+        tabId = tab?.id ?? null;
+      }
+      if (tabId !== null) await sendToTab(tabId, type, 3000, payload);
     } catch {
       /* The page may have navigated or overlay closed */
     }
@@ -345,68 +463,64 @@ export function useScan() {
     [refreshTab],
   );
 
-  const advanceStages = useCallback(() => {
-    const order: ScanStage[] = ['reading', 'inspecting', 'layout', 'responsive', 'visual'];
-    let i = 0;
-    setStage(order[0]);
-    timerRef.current = window.setInterval(() => {
-      i += 1;
-      if (i < order.length) setStage(order[i]);
-    }, 1400);
-  }, []);
-
-  const stopStages = useCallback(() => {
-    if (timerRef.current !== null) {
-      window.clearInterval(timerRef.current);
-      timerRef.current = null;
-    }
-  }, []);
-
   /**
    * Primary: Autonomous AI Agent Exploration and Frontend Audit (Section 2, 18, 19).
    */
   const startAgentAudit = useCallback(async () => {
+    if (busyRef.current) return;
+    const runId = ++runIdRef.current;
+    busyRef.current = true;
     retryRef.current = () => { void startAgentAudit(); };
     setError(null);
     setOutcome(null);
     setAgentProgress(null);
+    setCrawlProgress(null);
     await clearIssueMarkers();
 
-    const [tab] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
-    if (tab?.id === undefined) {
-      setStage('error');
-      setError({ kind: 'message', message: 'No active tab found. Open a website and try again.' });
-      return;
-    }
-    if (!isScannableUrl(tab.url)) {
-      setStage('error');
-      setScannable(false);
-      setError({ kind: 'message', message: 'This page cannot be scanned by Chrome extensions.' });
-      return;
-    }
-
-    const store = await loadAIStore();
-    const active = getActiveProvider(store);
-    const blockers = scanBlockers(active);
-    if (blockers.length > 0) {
-      setStage('error');
-      await refreshTab();
-      setError({ kind: 'blockers', blockers, hasProviders: store.providers.length > 0 });
-      return;
-    }
-    const config = active as AIProviderConfig;
-
-    setStage('exploring');
-
+    let tabId: number | null = null;
     try {
-      await ensureScanner(tab.id);
+      const [tab] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
+      tabId = tab?.id ?? null;
+      if (tabId === null) {
+        setStage('error');
+        setError({ kind: 'message', message: 'No active tab found. Open a website and try again.' });
+        return;
+      }
+      if (!isScannableUrl(tab.url)) {
+        setStage('error');
+        setScannable(false);
+        setError({ kind: 'message', message: 'This page cannot be scanned by Chrome extensions.' });
+        return;
+      }
+
+      const store = await loadAIStore();
+      const active = getActiveProvider(store);
+      const blockers = scanBlockers(active);
+      if (!active || blockers.length > 0) {
+        setStage('error');
+        await refreshTab();
+        setError({
+          kind: 'blockers',
+          blockers: active ? blockers : ['No AI provider is configured.'],
+          hasProviders: store.providers.length > 0,
+        });
+        return;
+      }
+
+      setStage('exploring');
+      markerTabRef.current = tabId;
+      quickGlowTabRef.current = tabId;
+      await setScanIndicator(tabId, `Inspectra agent is exploring ${sanitizeReportedUrl(tab.url ?? '')}`);
+      await ensureScanner(tabId);
 
       const agent = new AgentCore(
-        tab.id,
-        config,
+        tabId,
+        active,
         { maxSteps: 30, maxClicks: 15, maxScrolls: 15, maxDurationSec: 180 },
         {
-          onProgress: (p) => setAgentProgress(p),
+          onProgress: (p) => {
+            if (runId === runIdRef.current) setAgentProgress(p);
+          },
           onIssueFound: () => {},
         },
         store.includeScreenshot,
@@ -414,6 +528,7 @@ export function useScan() {
       agentRef.current = agent;
 
       const res = await agent.start();
+      if (runId !== runIdRef.current) return;
 
       setOutcome({
         audit: res.audit,
@@ -422,16 +537,24 @@ export function useScan() {
         providerName: res.providerName,
         model: res.model,
         hadScreenshot: res.hadScreenshot,
+        auditMode: res.auditMode,
+        fallbackNotice: res.fallbackNotice,
         statesVisited: res.statesVisited,
         timeline: res.timeline,
       });
 
       setStage('done');
     } catch (e) {
+      if (runId !== runIdRef.current || e instanceof CancelledError) return;
       setStage('error');
-      setError(toScanError(e, store.providers.length > 0));
+      setError(toScanError(e, true));
     } finally {
       agentRef.current = null;
+      if (runId === runIdRef.current) {
+        quickGlowTabRef.current = null;
+        if (tabId !== null) await clearScanIndicator(tabId);
+        busyRef.current = false;
+      }
     }
   }, [clearIssueMarkers, refreshTab]);
 
@@ -451,80 +574,105 @@ export function useScan() {
    * Fast Single-Viewport Snapshot Scan (Preserved original feature).
    */
   const runQuickScan = useCallback(async () => {
+    if (busyRef.current) return;
+    const runId = ++runIdRef.current;
+    const controller = new AbortController();
+    abortRef.current = controller;
+    busyRef.current = true;
     retryRef.current = () => { void runQuickScan(); };
     setError(null);
     setOutcome(null);
     setAgentProgress(null);
+    setCrawlProgress(null);
     await clearIssueMarkers();
 
-    const [tab] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
-    if (tab?.id === undefined) {
-      setStage('error');
-      setError({ kind: 'message', message: 'No active tab found. Open a website and try again.' });
-      return;
-    }
-    if (!isScannableUrl(tab.url)) {
-      setStage('error');
-      setScannable(false);
-      setError({ kind: 'message', message: 'This page cannot be scanned by Chrome extensions.' });
-      return;
-    }
-
-    const store = await loadAIStore();
-    const active = getActiveProvider(store);
-    const blockers = scanBlockers(active);
-    if (blockers.length > 0) {
-      setStage('error');
-      await refreshTab();
-      setError({ kind: 'blockers', blockers, hasProviders: store.providers.length > 0 });
-      return;
-    }
-    const config = active as AIProviderConfig;
-
+    let tabId: number | null = null;
     try {
-      quickGlowTabRef.current = tab.id;
-      await setScanIndicator(tab.id, `Inspectra is scanning ${sanitizeReportedUrl(tab.url ?? '')}`);
-      advanceStages();
-      await ensureScanner(tab.id);
-      const res = await sendToTab<ScanResponse>(tab.id, MSG_SCAN_FRONTEND, 60000);
+      const [tab] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
+      tabId = tab?.id ?? null;
+      if (tabId === null) {
+        setStage('error');
+        setError({ kind: 'message', message: 'No active tab found. Open a website and try again.' });
+        return;
+      }
+      if (!isScannableUrl(tab.url)) {
+        setStage('error');
+        setScannable(false);
+        setError({ kind: 'message', message: 'This page cannot be scanned by Chrome extensions.' });
+        return;
+      }
+
+      const store = await loadAIStore();
+      const active = getActiveProvider(store);
+      const blockers = scanBlockers(active);
+      const config = active && blockers.length === 0 ? active : null;
+      const unavailableReason = active ? localReason(active, blockers) : localReason(null, blockers);
+
+      markerTabRef.current = tabId;
+      quickGlowTabRef.current = tabId;
+      setStage('scanning');
+      await setScanIndicator(tabId, `Inspectra is scanning ${sanitizeReportedUrl(tab.url ?? '')}`);
+      const res = await sendToTab<ScanResponse>(tabId, MSG_SCAN_FRONTEND, 60000);
       if (!res?.ok || !res.analysis) {
         throw new Error(res?.error || 'The page did not return scan data. Reload the page and retry.');
       }
+      if (runId !== runIdRef.current) return;
       const analysis = res.analysis;
       setStage('analyzing');
 
       let screenshot: string | null = null;
-      if (store.includeScreenshot) {
+      if (config && store.includeScreenshot) {
         try {
-          screenshot = await captureScreenshot(tab.id);
+          screenshot = await captureScreenshot(tabId);
         } catch {
           screenshot = null;
         }
       }
 
-      const audit = await runAudit(config, analysis, { screenshot });
-      const adapter = getAdapter(config.format);
+      const analyzed = await analyzeEvidence(config, analysis, {
+        screenshot,
+        signal: controller.signal,
+        reason: unavailableReason,
+      });
+      if (runId !== runIdRef.current) return;
 
       setOutcome({
-        audit,
-        fixPrompt: adapter.buildFixPrompt(config, audit, analysis.page),
+        audit: analyzed.audit,
+        fixPrompt: getAdapter(analyzed.promptConfig.format).buildFixPrompt(
+          analyzed.promptConfig,
+          analyzed.audit,
+          analysis.page,
+        ),
         page: analysis.page,
-        providerName: config.name,
-        model: config.model,
-        hadScreenshot: !!screenshot,
+        providerName: analyzed.providerName,
+        model: analyzed.model,
+        hadScreenshot: analyzed.hadScreenshot,
+        auditMode: analyzed.auditMode,
+        fallbackNotice: analyzed.fallbackNotice,
       });
       setStage('done');
     } catch (e) {
+      if (runId !== runIdRef.current || e instanceof CancelledError) return;
       setStage('error');
-      setError(toScanError(e, store.providers.length > 0));
+      setError(toScanError(e, aiStatus.kind !== 'none'));
     } finally {
-      stopStages();
-      if (quickGlowTabRef.current === tab.id) quickGlowTabRef.current = null;
-      await clearScanIndicator(tab.id);
+      if (runId === runIdRef.current && tabId !== null) {
+        if (quickGlowTabRef.current === tabId) quickGlowTabRef.current = null;
+        await clearScanIndicator(tabId);
+      }
+      if (runId === runIdRef.current) {
+        busyRef.current = false;
+        if (abortRef.current === controller) abortRef.current = null;
+      }
     }
-  }, [advanceStages, stopStages, refreshTab, clearIssueMarkers]);
+  }, [aiStatus.kind, clearIssueMarkers]);
 
   const startSiteScan = useCallback(async (options: SiteScanOptions) => {
+    if (busyRef.current) return;
+    const runId = ++runIdRef.current;
+    const controller = new AbortController();
+    abortRef.current = controller;
+    busyRef.current = true;
     retryRef.current = () => { void startSiteScan(options); };
     setError(null);
     setOutcome(null);
@@ -535,72 +683,71 @@ export function useScan() {
     resumeCrawlRef.current = null;
     await clearIssueMarkers();
 
-    const [activeTab] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
     const startUrl = normalizeCrawlUrl(options.startUrl, options.startUrl);
-    if (activeTab?.id === undefined || !isScannableUrl(activeTab.url) || !startUrl) {
-      setStage('error');
-      setError({ kind: 'message', message: 'Enter a valid HTTP(S) starting URL on the active website.' });
-      return;
-    }
-    if (options.mode === 'custom' && !options.categories?.length) {
-      setStage('error');
-      setError({ kind: 'message', message: 'Select at least one inspection category for a Custom Scan.' });
-      return;
-    }
-    try {
-      if (new URL(startUrl).origin !== new URL(activeTab.url ?? '').origin) {
-        throw new Error('Custom scans must stay on the active website’s origin.');
-      }
-    } catch (e) {
-      setStage('error');
-      setError({ kind: 'message', message: e instanceof Error ? e.message : 'Invalid starting URL.' });
-      return;
-    }
-
-    const store = await loadAIStore();
-    const active = getActiveProvider(store);
-    const blockers = scanBlockers(active);
-    if (blockers.length > 0) {
-      setStage('error');
-      await refreshTab();
-      setError({ kind: 'blockers', blockers, hasProviders: store.providers.length > 0 });
-      return;
-    }
-    const config = active as AIProviderConfig;
-    const maxPages = Math.max(1, Math.min(10, Math.floor(options.maxPages) || 5));
-    const maxDepth = Math.max(0, Math.min(5, Math.floor(options.maxDepth) || 0));
-    const includePatterns = options.includePatterns ?? [];
-    const excludePatterns = options.excludePatterns ?? [];
-    const auditCategories = options.categories ?? [];
-    const queue: Array<{ url: string; depth: number }> = [{ url: startUrl, depth: 0 }];
-    const queued = new Set([startUrl]);
-    const discoveredUrls = new Set([startUrl]);
-    const scanned: WebsiteAnalysis[] = [];
-    const failedUrls: string[] = [];
-    const skippedUrls = new Set<string>();
-    let firstFailureMessage = '';
     let scanTabId: number | null = null;
-    setStage('crawling');
-    setCrawlProgress({
-      mode: options.mode,
-      currentUrl: startUrl,
-      pagesDiscovered: discoveredUrls.size,
-      pagesScanned: 0,
-      pagesFailed: 0,
-      pagesSkipped: 0,
-      maxPages,
-      status: 'running',
-    });
-
-    const waitWhilePaused = async () => {
-      while (pausedCrawlRef.current && !stopCrawlRef.current) {
-        setCrawlProgress((previous) => previous ? { ...previous, status: 'paused' } : previous);
-        await pausePromiseRef.current;
-      }
-      setCrawlProgress((previous) => previous ? { ...previous, status: 'running' } : previous);
-    };
-
+    let activeTabId: number | null = null;
     try {
+      const [activeTab] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
+      activeTabId = activeTab?.id ?? null;
+      if (activeTabId === null || !isScannableUrl(activeTab.url) || !startUrl) {
+        setStage('error');
+        setError({ kind: 'message', message: 'Enter a valid HTTP(S) starting URL on the active website.' });
+        return;
+      }
+      if (options.mode === 'custom' && !options.categories?.length) {
+        setStage('error');
+        setError({ kind: 'message', message: 'Select at least one inspection category for a Custom Scan.' });
+        return;
+      }
+      try {
+        if (new URL(startUrl).origin !== new URL(activeTab.url ?? '').origin) {
+          throw new Error('Custom scans must stay on the active website’s origin.');
+        }
+      } catch (e) {
+        setStage('error');
+        setError({ kind: 'message', message: e instanceof Error ? e.message : 'Invalid starting URL.' });
+        return;
+      }
+
+      const store = await loadAIStore();
+      const active = getActiveProvider(store);
+      const blockers = scanBlockers(active);
+      const config = active && blockers.length === 0 ? active : null;
+      const unavailableReason = active ? localReason(active, blockers) : localReason(null, blockers);
+      const maxPages = Math.max(1, Math.min(10, Math.floor(options.maxPages) || 5));
+      const maxDepth = Math.max(0, Math.min(5, Math.floor(options.maxDepth) || 0));
+      const includePatterns = options.includePatterns ?? [];
+      const excludePatterns = options.excludePatterns ?? [];
+      const auditCategories = options.categories ?? [];
+      const queue: Array<{ url: string; depth: number }> = [{ url: startUrl, depth: 0 }];
+      const queued = new Set([startUrl]);
+      const discoveredUrls = new Set([startUrl]);
+      const scanned: WebsiteAnalysis[] = [];
+      const scannedUrlSet = new Set<string>();
+      const failedUrls: string[] = [];
+      const skippedUrls = new Set<string>();
+      let firstFailureMessage = '';
+
+      setStage('crawling');
+      setCrawlProgress({
+        mode: options.mode,
+        currentUrl: startUrl,
+        pagesDiscovered: discoveredUrls.size,
+        pagesScanned: 0,
+        pagesFailed: 0,
+        pagesSkipped: 0,
+        maxPages,
+        status: 'running',
+      });
+
+      const waitWhilePaused = async () => {
+        while (pausedCrawlRef.current && !stopCrawlRef.current) {
+          setCrawlProgress((previous) => previous ? { ...previous, status: 'paused' } : previous);
+          await pausePromiseRef.current;
+        }
+        setCrawlProgress((previous) => previous ? { ...previous, status: 'running' } : previous);
+      };
+
       const tab = await chrome.tabs.create({ url: 'about:blank', active: false });
       if (tab.id === undefined) throw new Error('Could not create a temporary tab for safe background scanning.');
       scanTabId = tab.id;
@@ -618,8 +765,13 @@ export function useScan() {
             await navigateTabAndWait(tab.id, current.url);
           }
           const currentTab = await chrome.tabs.get(tab.id);
-          if (!isScannableUrl(currentTab.url) || new URL(currentTab.url ?? '').origin !== new URL(startUrl).origin) {
+          const landingUrl = normalizeCrawlUrl(currentTab.url ?? '', startUrl);
+          if (!landingUrl || !isScannableUrl(currentTab.url) || new URL(landingUrl).origin !== new URL(startUrl).origin) {
             throw new Error('A redirect left the starting website. The redirected page was not inspected.');
+          }
+          if (scannedUrlSet.has(landingUrl)) {
+            skippedUrls.add(landingUrl);
+            continue;
           }
           await new Promise((resolve) => window.setTimeout(resolve, 600));
           await setScanIndicator(tab.id, `Inspectra is scanning ${sanitizeReportedUrl(current.url)}`);
@@ -627,10 +779,18 @@ export function useScan() {
           if (!response?.ok || !response.analysis) {
             throw new Error(response?.error || 'Page did not return inspection evidence.');
           }
-          if (new URL(response.analysis.page.url).origin !== new URL(startUrl).origin) {
+          const analysis = response.analysis;
+          const pageUrlKey = normalizeCrawlUrl(analysis.page.url, analysis.page.url) ?? analysis.page.url;
+          if (scannedUrlSet.has(pageUrlKey)) {
+            skippedUrls.add(pageUrlKey);
+            continue;
+          }
+          if (new URL(analysis.page.url).origin !== new URL(startUrl).origin) {
             throw new Error('A redirect left the starting website. The redirected page was not inspected.');
           }
-          scanned.push(response.analysis);
+          scannedUrlSet.add(pageUrlKey);
+          scanned.push(analysis);
+          discoveredUrls.add(pageUrlKey);
           setCrawlProgress((previous) => previous ? {
             ...previous,
             pagesScanned: scanned.length,
@@ -639,13 +799,13 @@ export function useScan() {
           } : previous);
 
           for (const link of response.discoveredLinks ?? []) {
-            const normalized = normalizeCrawlUrl(link, current.url);
+            const normalized = normalizeCrawlUrl(link, analysis.page.url);
             if (!normalized) continue;
-            discoveredUrls.add(normalized);
             if (!isAllowedCrawlUrl(normalized, startUrl, includePatterns, excludePatterns)) {
               skippedUrls.add(normalized);
               continue;
             }
+            discoveredUrls.add(normalized);
             if (queued.has(normalized)) continue;
             queued.add(normalized);
             if (current.depth < maxDepth) queue.push({ url: normalized, depth: current.depth + 1 });
@@ -666,13 +826,13 @@ export function useScan() {
         }
       }
 
-      const unscannedUrls = queue.map((item) => item.url);
-      unscannedUrls.forEach((url) => skippedUrls.add(url));
+      if (queue.length) queue.forEach((item) => skippedUrls.add(item.url));
       if (scanned.length === 0) {
         throw new Error(stopCrawlRef.current
           ? 'No pages were inspected before the scan was stopped.'
           : `No pages could be inspected. ${firstFailureMessage || 'Check the URL and try again.'}`);
       }
+      if (runId !== runIdRef.current) return;
 
       const first = scanned[0];
       const crawledPages: PageEvidence[] = scanned.map((analysis) => ({
@@ -681,6 +841,7 @@ export function useScan() {
         layoutSignals: analysis.layoutSignals.slice(0, 32),
         responsive: analysis.responsive,
         performance: analysis.performance,
+        clutter: analysis.clutter,
       }));
       const crawlSummary: CrawlSummary = {
         mode: options.mode,
@@ -691,6 +852,7 @@ export function useScan() {
         pagesFailed: failedUrls.length,
         scannedUrls: scanned.map((analysis) => analysis.page.url),
         failedUrls: failedUrls.map(sanitizeReportedUrl),
+        skippedUrls: [...skippedUrls].map(sanitizeReportedUrl).filter(Boolean).slice(0, 50),
         viewport: { width: first.page.viewportWidth, height: first.page.viewportHeight },
       };
       const aggregate: WebsiteAnalysis = {
@@ -702,22 +864,42 @@ export function useScan() {
         crawlSummary,
         auditCategories: auditCategories.length ? auditCategories : undefined,
       };
+      if (scannedUrlSet.size > 0) {
+        const activeUrlKey = activeTabId !== null
+          ? normalizeCrawlUrl((await chrome.tabs.get(activeTabId).catch(() => null))?.url ?? '', startUrl)
+          : null;
+        const firstUrlKey = normalizeCrawlUrl(first.page.url, startUrl);
+        markerTabRef.current = activeUrlKey && firstUrlKey && activeUrlKey === firstUrlKey ? activeTabId : -1;
+      }
+
       setStage('analyzing');
-      const audit = consolidateIssues(await runAudit(config, aggregate), crawlSummary.scannedUrls);
-      const adapter = getAdapter(config.format);
+      const analyzed = await analyzeEvidence(config, aggregate, {
+        signal: controller.signal,
+        reason: unavailableReason,
+      });
+      if (runId !== runIdRef.current) return;
+
+      const audit = consolidateIssues(analyzed.audit, crawlSummary.scannedUrls);
       setOutcome({
         audit,
-        fixPrompt: adapter.buildFixPrompt(config, audit, first.page),
+        fixPrompt: getAdapter(analyzed.promptConfig.format).buildFixPrompt(
+          analyzed.promptConfig,
+          audit,
+          first.page,
+        ),
         page: first.page,
-        providerName: config.name,
-        model: config.model,
+        providerName: analyzed.providerName,
+        model: analyzed.model,
         hadScreenshot: false,
+        auditMode: analyzed.auditMode,
+        fallbackNotice: analyzed.fallbackNotice,
         crawlSummary,
       });
       setStage('done');
     } catch (e) {
+      if (runId !== runIdRef.current || e instanceof CancelledError) return;
       setStage('error');
-      setError(toScanError(e, store.providers.length > 0));
+      setError(toScanError(e, aiStatus.kind !== 'none'));
     } finally {
       scanTabRef.current = null;
       if (scanTabId !== null) {
@@ -728,8 +910,12 @@ export function useScan() {
           // The user may have closed the temporary tab.
         }
       }
+      if (runId === runIdRef.current) {
+        busyRef.current = false;
+        if (abortRef.current === controller) abortRef.current = null;
+      }
     }
-  }, [clearIssueMarkers, refreshTab]);
+  }, [aiStatus.kind, clearIssueMarkers]);
 
   const pauseSiteScan = useCallback(() => {
     if (stage !== 'crawling' || pausedCrawlRef.current) return;
@@ -755,24 +941,31 @@ export function useScan() {
       void clearScanIndicator(tabId);
       void chrome.tabs.remove(tabId).catch(() => undefined);
     }
-    const quickTabId = quickGlowTabRef.current;
-    if (quickTabId !== null) {
-      quickGlowTabRef.current = null;
-      void clearScanIndicator(quickTabId);
-    }
   }, [resumeSiteScan]);
 
   const reset = useCallback(() => {
-    stopStages();
+    runIdRef.current += 1;
+    busyRef.current = false;
+    abortRef.current?.abort();
+    abortRef.current = null;
     agentRef.current?.stop();
     agentRef.current = null;
-    stopSiteScan();
+    stopCrawlRef.current = true;
+    resumeSiteScan();
+    const tabId = scanTabRef.current;
+    scanTabRef.current = null;
+    if (tabId !== null) void chrome.tabs.remove(tabId).catch(() => undefined);
+    const quickTabId = quickGlowTabRef.current;
+    quickGlowTabRef.current = null;
+    if (quickTabId !== null) void clearScanIndicator(quickTabId);
+    markerTabRef.current = null;
+    void clearIssueMarkers();
     setStage('idle');
     setAgentProgress(null);
     setCrawlProgress(null);
     setError(null);
     setOutcome(null);
-  }, [stopStages, stopSiteScan]);
+  }, [clearIssueMarkers, resumeSiteScan]);
 
   const retryLastScan = useCallback(() => retryRef.current(), []);
 

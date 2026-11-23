@@ -1,4 +1,4 @@
-# Inspectra 2.0.0
+# Inspectra 2.0.1
 
 - Added Quick, Deep, and Custom scan modes.
 - Added same-origin rendered-link crawling with URL normalization, duplicate

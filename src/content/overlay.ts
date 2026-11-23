@@ -13,6 +13,7 @@ if (!win.__INSPECTRA_OVERLAY_LOADED) {
   // ── State ────────────────────────────────────────────────────────────────
   type OverlayState = 'CLOSED' | 'OPEN' | 'MINIMIZED';
   let currentState: OverlayState = 'CLOSED';
+  let minimizeTimer: number | null = null;
 
   // ── Helpers ──────────────────────────────────────────────────────────────
 
@@ -24,8 +25,16 @@ if (!win.__INSPECTRA_OVERLAY_LOADED) {
     return document.getElementById(MINIMIZED_BTN_ID);
   }
 
+  function cancelMinimizeTimer(): void {
+    if (minimizeTimer !== null) {
+      window.clearTimeout(minimizeTimer);
+      minimizeTimer = null;
+    }
+  }
+
   /** Remove everything Inspectra has injected into the page. */
   function removeAll(): void {
+    cancelMinimizeTimer();
     getHost()?.remove();
     getMinimizedBtn()?.remove();
     try {
@@ -41,6 +50,7 @@ if (!win.__INSPECTRA_OVERLAY_LOADED) {
 
   function createOverlay(): HTMLElement {
     // Ensure no duplicates
+    cancelMinimizeTimer();
     getHost()?.remove();
     getMinimizedBtn()?.remove();
 
@@ -162,11 +172,13 @@ if (!win.__INSPECTRA_OVERLAY_LOADED) {
   function minimizeOverlay(): void {
     const host = getHost();
     if (host) {
-      // Animate out
+      // Animate out, but never let a stale timer hide a restored overlay.
+      cancelMinimizeTimer();
       host.style.opacity = '0';
       host.style.transform = 'scale(0.95)';
-      setTimeout(() => {
-        host.style.display = 'none';
+      minimizeTimer = window.setTimeout(() => {
+        minimizeTimer = null;
+        if (currentState === 'MINIMIZED') host.style.display = 'none';
       }, 200);
     }
     createMinimizedButton();
@@ -174,6 +186,7 @@ if (!win.__INSPECTRA_OVERLAY_LOADED) {
   }
 
   function restoreOverlay(): void {
+    cancelMinimizeTimer();
     getMinimizedBtn()?.remove();
 
     let host = getHost();

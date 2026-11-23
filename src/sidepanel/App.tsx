@@ -210,8 +210,8 @@ export default function App() {
     });
   }, [outcome, filter]);
 
-  const busy = ['reading', 'inspecting', 'layout', 'responsive', 'visual', 'analyzing', 'exploring', 'crawling'].includes(stage);
-  const reportPageUrl = sanitizeReportedUrl(pageUrl);
+  const busy = ['scanning', 'analyzing', 'exploring', 'crawling'].includes(stage);
+  const reportPageUrl = sanitizeReportedUrl(outcome?.page.url || pageUrl);
 
   return (
     <div className="in-app flex min-h-screen flex-col">
@@ -314,6 +314,9 @@ export default function App() {
             overall={outcome.audit.overallAssessment}
             providerName={outcome.providerName}
             model={outcome.model}
+            auditMode={outcome.auditMode}
+            fallbackNotice={outcome.fallbackNotice}
+            hadScreenshot={outcome.hadScreenshot}
             counts={counts}
             filter={filter}
             setFilter={setFilter}
@@ -331,8 +334,11 @@ export default function App() {
               const report = {
                 product: 'Inspectra',
                 generatedAt: new Date().toISOString(),
+                auditMode: outcome.auditMode,
+                fallbackNotice: outcome.fallbackNotice,
                 scan: outcome.crawlSummary ?? { mode: 'quick', url: outcome.page.url, viewport: `${outcome.page.viewportWidth}x${outcome.page.viewportHeight}` },
                 provider: { name: outcome.providerName, model: outcome.model },
+                screenshotIncludedInAIRequest: outcome.hadScreenshot,
                 summary: outcome.audit.summary,
                 overallAssessment: outcome.audit.overallAssessment,
                 issues: outcome.audit.issues,
@@ -370,7 +376,7 @@ export default function App() {
 
       <footer className="in-footer px-4 py-2">
         <p className="text-center text-[11px]">
-          Inspectra executes safely in-browser. Keys remain local in Chrome storage.
+          Local-rules scans stay in your browser. AI scans send page evidence only to your configured provider.
         </p>
       </footer>
     </div>
@@ -532,11 +538,20 @@ function IdleView({
             if (mode === 'quick') onQuickScan();
             else launchSiteScan(mode);
           }}
-          disabled={!scannable || aiStatus.kind !== 'ready' || (mode === 'custom' && categories.length === 0)}
+          disabled={!scannable || (mode === 'custom' && categories.length === 0)}
           className="in-btn-primary mt-3 flex w-full items-center justify-center gap-2 px-4 py-3 text-sm"
         >
-          {mode === 'quick' ? 'Run Quick Scan' : mode === 'deep' ? 'Start Deep Scan · up to 5 pages' : 'Start Custom Scan'}
+          {mode === 'quick'
+            ? aiStatus.kind === 'ready' ? 'Run Quick Scan' : 'Run Quick Scan · Local rules'
+            : mode === 'deep'
+              ? aiStatus.kind === 'ready' ? 'Start Deep Scan · up to 5 pages' : 'Start Deep Scan · Local rules'
+              : aiStatus.kind === 'ready' ? 'Start Custom Scan' : 'Start Custom Scan · Local rules'}
         </button>
+        {aiStatus.kind !== 'ready' && (
+          <p className="in-caption mx-auto mt-1.5 max-w-xs text-[11px] leading-relaxed">
+            No AI review will run. Results use deterministic in-browser rules; page evidence stays local.
+          </p>
+        )}
         {mode === 'custom' && categories.length === 0 && (
           <p className="mt-1 text-xs text-[var(--in-warn)]">Select at least one inspection category.</p>
         )}
@@ -551,6 +566,11 @@ function IdleView({
         >
           Safe interaction audit (current page)
         </button>
+        {aiStatus.kind !== 'ready' && scannable && (
+          <p className="in-caption mt-1 text-[11px]">
+            Interaction testing requires a complete AI provider configuration because the agent needs an AI decision model.
+          </p>
+        )}
 
         {!scannable && (
           <p className="mt-2 text-xs leading-relaxed text-[var(--in-warn)]">
@@ -562,6 +582,9 @@ function IdleView({
       {scannable && aiStatus.kind === 'none' && (
         <div className="in-notice-warn rounded-xl p-4 text-center">
           <p className="in-title text-sm font-medium">No AI provider configured.</p>
+          <p className="in-body mt-1 text-xs leading-relaxed">
+            Quick, Deep, and Custom scans still run with deterministic local rules. Add a provider for AI-assisted UI/UX judgment.
+          </p>
           <button
             onClick={onSettings}
             className="in-btn-ghost mt-2 px-4 py-1.5 text-xs font-semibold"
@@ -578,7 +601,9 @@ function IdleView({
               {b}
             </p>
           ))}
-          <p className="in-body mt-1 text-xs">Please open Settings and complete the configuration.</p>
+          <p className="in-body mt-1 text-xs leading-relaxed">
+            Scans will use local rules until the AI configuration is complete.
+          </p>
           <button
             onClick={onSettings}
             className="in-btn-ghost mt-2 px-4 py-1.5 text-xs font-semibold"
@@ -643,6 +668,9 @@ function ResultsView(props: {
   overall: string;
   providerName: string;
   model: string;
+  auditMode: 'ai' | 'local';
+  fallbackNotice?: string;
+  hadScreenshot: boolean;
   counts: Record<string, number>;
   filter: (typeof FILTERS)[number];
   setFilter: (f: (typeof FILTERS)[number]) => void;
@@ -695,6 +723,23 @@ function ResultsView(props: {
 
   return (
     <div className="flex flex-col gap-3">
+      {props.auditMode === 'local' && (
+        <div className="in-notice-warn rounded-xl p-3.5">
+          <p className="in-title text-xs font-bold">Local rules report — no AI review</p>
+          <p className="in-body mt-1 text-[12px] leading-relaxed">
+            {props.fallbackNotice || 'No AI provider was contacted. These findings come from deterministic browser-side rules and cover fewer subjective UI/UX judgments than an AI-assisted audit.'}
+          </p>
+        </div>
+      )}
+
+      {props.auditMode === 'ai' && props.hadScreenshot && (
+        <div className="in-notice-info rounded-xl p-3">
+          <p className="in-body text-[12px] leading-relaxed">
+            A downscaled screenshot of the audited viewport was included in the AI request. It may contain visible personal content.
+          </p>
+        </div>
+      )}
+
       {/* Summary card */}
       {props.crawlSummary && (
         <div className="in-card rounded-2xl p-4">
@@ -713,6 +758,7 @@ function ResultsView(props: {
             <ul className="mt-2 flex flex-col gap-1">
               {props.crawlSummary.scannedUrls.map((url) => <li key={url} className="in-caption break-all font-mono text-[10px]">{url}</li>)}
               {props.crawlSummary.failedUrls.map((url) => <li key={url} className="text-[10px] text-[var(--in-warn)]">Failed: {url}</li>)}
+              {(props.crawlSummary.skippedUrls ?? []).map((url) => <li key={url} className="in-caption break-all font-mono text-[10px]">Skipped: {url}</li>)}
             </ul>
           </details>
         </div>

@@ -10,7 +10,7 @@ This document contains all verified metadata, descriptions, permissions justific
 | :--- | :--- | :--- |
 | **Extension Name** | `Inspectra: Website UI & Frontend Auditor` | 40 chars (max 75) |
 | **Short Name** | `Inspectra` | 9 chars (max 12) |
-| **Version** | `2.0.0` | Matches manifest.json |
+| **Version** | `2.0.1` | Matches manifest.json |
 | **Primary Category** | `Developer Tools` | CWS standard category |
 | **Secondary Category** | `Workflow & Planning` | Optional secondary |
 | **Supported Language** | `English` | |

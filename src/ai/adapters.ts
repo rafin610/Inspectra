@@ -1,10 +1,12 @@
 import { generateFixPrompt } from './prompt-generator';
-import { AUDIT_SYSTEM_PROMPT, buildAuditUserPrompt } from './analyzer';
+import { AUDIT_SYSTEM_PROMPT, buildAuditUserPrompt } from './prompts';
 import { AGENT_SYSTEM_PROMPT, buildAgentDecisionPrompt } from '../agent/context-engine';
-import { extractJson, validateAuditResult } from './schemas';
+import { extractJson, normalizeIssue, validateAuditResult } from './schemas';
+import { redactSecrets } from '../shared/redaction';
 import type {
   AIAdapterFormat,
   AIProviderConfig,
+  ActionTarget,
   AgentDecision,
   AgentDecisionContext,
   AuditResult,
@@ -46,24 +48,57 @@ export class ConfigError extends Error {
   }
 }
 
+/** Thrown when the user cancels an in-flight request. Never shown as an error. */
+export class CancelledError extends Error {
+  constructor() {
+    super('Request cancelled.');
+    this.name = 'CancelledError';
+  }
+}
+
 /** Strips anything that could leak the key from provider-supplied text. */
 export function sanitize(text: string, config: AIProviderConfig): string {
-  let out = text;
-  if (config.apiKey) out = out.split(config.apiKey).join('••••');
-  // Redact key=… query fragments some proxies echo back.
-  out = out.replace(/([?&]key=)[^&\s"']+/gi, '$1••••');
-  out = out.replace(/(Bearer\s+)[^\s"']+/gi, '$1••••');
-  return out.slice(0, 600);
+  return redactSecrets(text, config.apiKey);
 }
 
-function withTimeout(ms: number): { signal: AbortSignal; done: () => void } {
+interface AttemptSignal {
+  signal: AbortSignal;
+  cancelled: () => boolean;
+  done: () => void;
+}
+
+function withTimeout(ms: number, external?: AbortSignal): AttemptSignal {
   const ctrl = new AbortController();
+  const onAbort = () => ctrl.abort();
+  if (external) {
+    if (external.aborted) ctrl.abort();
+    else external.addEventListener('abort', onAbort, { once: true });
+  }
   const timer = setTimeout(() => ctrl.abort(), ms);
-  return { signal: ctrl.signal, done: () => clearTimeout(timer) };
+  return {
+    signal: ctrl.signal,
+    cancelled: () => external?.aborted === true,
+    done: () => {
+      clearTimeout(timer);
+      external?.removeEventListener('abort', onAbort);
+    },
+  };
 }
 
-function sleep(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms));
+function sleep(ms: number, signal?: AbortSignal): Promise<void> {
+  return new Promise((resolve) => {
+    if (signal?.aborted) {
+      resolve();
+      return;
+    }
+    const timer = setTimeout(finish, ms);
+    function finish() {
+      clearTimeout(timer);
+      signal?.removeEventListener('abort', finish);
+      resolve();
+    }
+    signal?.addEventListener('abort', finish, { once: true });
+  });
 }
 
 function shouldRetryStatus(status: number): boolean {
@@ -75,12 +110,15 @@ async function fetchWithRetry(
   url: string,
   init: RequestInit,
   timeoutMs: number,
+  externalSignal?: AbortSignal,
 ): Promise<Response> {
+  if (externalSignal?.aborted) throw new CancelledError();
   let lastError: unknown;
   for (let attempt = 0; attempt < 3; attempt += 1) {
-    const t = withTimeout(timeoutMs);
+    const t = withTimeout(timeoutMs, externalSignal);
     try {
       const res = await fetch(url, { ...init, signal: t.signal });
+      if (t.cancelled()) throw new CancelledError();
       if (res.ok) return res;
       if (!shouldRetryStatus(res.status)) {
         const text = await res.text().catch(() => '');
@@ -88,11 +126,13 @@ async function fetchWithRetry(
       }
       lastError = classifyHttpError(config, res.status, await res.text().catch(() => ''));
       if (attempt < 2) {
-        await sleep(300 * (attempt + 1));
+        await sleep(300 * (attempt + 1), externalSignal);
+        if (externalSignal?.aborted) throw new CancelledError();
         continue;
       }
       throw lastError;
     } catch (error) {
+      if (error instanceof CancelledError || externalSignal?.aborted) throw new CancelledError();
       if (error instanceof AuditError && !error.details.retryable) throw error;
       if (error instanceof AuditError && attempt === 2) throw error;
       if (error instanceof Error && error.name === 'AbortError') {
@@ -103,7 +143,8 @@ async function fetchWithRetry(
         lastError = error;
       }
       if (attempt < 2) {
-        await sleep(400 * (attempt + 1));
+        await sleep(400 * (attempt + 1), externalSignal);
+        if (externalSignal?.aborted) throw new CancelledError();
         continue;
       }
       if (lastError instanceof AuditError) throw lastError;
@@ -236,6 +277,7 @@ function classifyHttpError(
 
 export interface AnalyzeOpts {
   screenshot?: string | null;
+  signal?: AbortSignal;
 }
 
 export interface ValidationResult {
@@ -244,42 +286,138 @@ export interface ValidationResult {
   modelAvailable?: boolean;
 }
 
+const VALID_AGENT_ACTIONS = new Set<string>([
+  'OBSERVE',
+  'SCREENSHOT',
+  'SCROLL',
+  'CLICK',
+  'HOVER',
+  'FOCUS',
+  'WAIT',
+  'GET_ELEMENT_INFO',
+  'INSPECT_STATE',
+  'MARK_ISSUE',
+  'FINISH_AUDIT',
+]);
+
+function asTrimmedString(value: unknown, maxLen: number): string | undefined {
+  if (typeof value !== 'string') return undefined;
+  const trimmed = value.trim();
+  return trimmed ? trimmed.slice(0, maxLen) : undefined;
+}
+
+function parseTarget(raw: unknown): ActionTarget | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const value = raw as Record<string, unknown>;
+  const target: ActionTarget = {};
+  const keys: (keyof ActionTarget)[] = ['selector', 'id', 'role', 'name', 'text', 'tag', 'dataTestId'];
+  for (const key of keys) {
+    const parsed = asTrimmedString(value[key], key === 'selector' ? 300 : 160);
+    if (parsed) target[key] = parsed;
+  }
+  return Object.keys(target).length > 0 ? target : null;
+}
+
+/**
+ * Parses an agent reply defensively. A malformed action or target falls back
+ * to OBSERVE instead of reaching the executor and crashing the loop.
+ */
 export function parseAgentDecision(rawJson: unknown): AgentDecision {
-  if (!rawJson || typeof rawJson !== 'object') {
-    return {
-      thought: 'Observing initial page state.',
-      action: { action: 'OBSERVE' },
-    };
-  }
+  const fallback = (thought?: string): AgentDecision => ({
+    thought: thought ?? 'Observing current page state.',
+    action: { action: 'OBSERVE' },
+  });
+  if (!rawJson || typeof rawJson !== 'object') return fallback();
+
   const obj = rawJson as Record<string, unknown>;
-  const thought = typeof obj.thought === 'string' ? obj.thought : undefined;
-  const actionObj = (obj.action && typeof obj.action === 'object' ? obj.action : obj) as Record<string, unknown>;
+  const thought = asTrimmedString(obj.thought, 500);
+  const rawAction = obj.action && typeof obj.action === 'object' ? obj.action : obj;
+  const actionObj = rawAction as Record<string, unknown>;
   const actionType = typeof actionObj.action === 'string' ? actionObj.action.toUpperCase() : 'OBSERVE';
+  if (!VALID_AGENT_ACTIONS.has(actionType)) return fallback(thought);
 
-  const validActions = [
-    'OBSERVE',
-    'SCREENSHOT',
-    'SCROLL',
-    'CLICK',
-    'HOVER',
-    'FOCUS',
-    'WAIT',
-    'GET_ELEMENT_INFO',
-    'INSPECT_STATE',
-    'MARK_ISSUE',
-    'FINISH_AUDIT',
-  ];
-  if (!validActions.includes(actionType)) {
-    return {
-      thought: thought ?? 'Observing current page state.',
-      action: { action: 'OBSERVE' },
-    };
+  switch (actionType) {
+    case 'SCROLL': {
+      const direction = asTrimmedString(actionObj.direction, 10)?.toLowerCase();
+      const validDirections = ['down', 'up', 'top', 'bottom'] as const;
+      const parsedDirection = validDirections.find((value) => value === direction) ?? 'down';
+      const amount = typeof actionObj.amount === 'number' && Number.isFinite(actionObj.amount)
+        ? Math.max(50, Math.min(5000, Math.round(actionObj.amount)))
+        : undefined;
+      const target = parseTarget(actionObj.target);
+      return {
+        thought,
+        action: { action: 'SCROLL', direction: parsedDirection, amount, ...(target ? { target } : {}) },
+      };
+    }
+    case 'CLICK':
+    case 'HOVER':
+    case 'FOCUS':
+    case 'GET_ELEMENT_INFO': {
+      const target = parseTarget(actionObj.target);
+      if (!target) return fallback(thought);
+      return { thought, action: { action: actionType, target } as BrowserAction };
+    }
+    case 'WAIT': {
+      const duration = typeof actionObj.duration === 'number' && Number.isFinite(actionObj.duration)
+        ? Math.max(100, Math.min(5000, Math.round(actionObj.duration)))
+        : 800;
+      return { thought, action: { action: 'WAIT', duration } };
+    }
+    case 'MARK_ISSUE': {
+      if (!actionObj.issue || typeof actionObj.issue !== 'object') return fallback(thought);
+      const rawIssue = actionObj.issue as Record<string, unknown>;
+      if (!asTrimmedString(rawIssue.problem, 1200) && !asTrimmedString(rawIssue.title, 160)) {
+        return fallback(thought);
+      }
+      const normalized = normalizeIssue(rawIssue, 0);
+      if (!normalized) return fallback(thought);
+      const target = parseTarget(rawIssue.target);
+      return {
+        thought,
+        action: {
+          action: 'MARK_ISSUE',
+          issue: {
+            title: normalized.title,
+            category: normalized.category,
+            severity: normalized.severity,
+            problem: normalized.problem,
+            evidence: normalized.evidence,
+            whyItMatters: normalized.whyItMatters,
+            rootCause: normalized.rootCause,
+            suggestedFix: normalized.suggestedFix,
+            confidence: normalized.confidence,
+            ...(normalized.selector ? { selector: normalized.selector } : {}),
+            ...(target ? { target } : {}),
+          },
+        },
+      };
+    }
+    case 'FINISH_AUDIT': {
+      return {
+        thought,
+        action: {
+          action: 'FINISH_AUDIT',
+          summary: asTrimmedString(actionObj.summary, 1200),
+          overallAssessment: asTrimmedString(actionObj.overallAssessment, 2000),
+        },
+      };
+    }
+    case 'INSPECT_STATE': {
+      return {
+        thought,
+        action: {
+          action: 'INSPECT_STATE',
+          name: asTrimmedString(actionObj.name, 160),
+          focusArea: asTrimmedString(actionObj.focusArea, 160),
+        },
+      };
+    }
+    case 'SCREENSHOT':
+      return { thought, action: { action: 'SCREENSHOT', reason: asTrimmedString(actionObj.reason, 300) } };
+    default:
+      return { thought, action: { action: 'OBSERVE' } };
   }
-
-  return {
-    thought,
-    action: { ...actionObj, action: actionType } as unknown as BrowserAction,
-  };
 }
 
 export interface AIAdapter {
@@ -287,7 +425,11 @@ export interface AIAdapter {
   /** Human list of configuration gaps; empty means scannable. */
   validate(config: AIProviderConfig): string[];
   analyze(config: AIProviderConfig, input: WebsiteAnalysis, opts?: AnalyzeOpts): Promise<AuditResult>;
-  decideNextAction(config: AIProviderConfig, context: AgentDecisionContext): Promise<AgentDecision>;
+  decideNextAction(
+    config: AIProviderConfig,
+    context: AgentDecisionContext,
+    signal?: AbortSignal,
+  ): Promise<AgentDecision>;
   listModels(config: AIProviderConfig): Promise<string[]>;
   testConnection(config: AIProviderConfig): Promise<ValidationResult>;
   buildFixPrompt(
@@ -374,7 +516,7 @@ export class OpenAICompatibleAdapter implements AIAdapter {
         { role: 'user' as const, content: buildOpenAIUserContent(buildAuditUserPrompt(input), opts?.screenshot) },
       ],
     };
-    const res = await fetchWithRetry(config, url, { method: 'POST', headers, body: JSON.stringify(body) }, 90000);
+    const res = await fetchWithRetry(config, url, { method: 'POST', headers, body: JSON.stringify(body) }, 90000, opts?.signal);
     const text = await res.text();
     if (!res.ok) throw classifyHttpError(config, res.status, text);
     let data: { choices?: { message?: { content?: string } }[] };
@@ -463,10 +605,13 @@ export class OpenAICompatibleAdapter implements AIAdapter {
       const err = connectionError(config, e);
       return { ok: false, message: err.details.reason };
     }
-    return { ok: true, message: 'Connection successful. Model available.', modelAvailable: true };
   }
 
-  async decideNextAction(config: AIProviderConfig, context: AgentDecisionContext): Promise<AgentDecision> {
+  async decideNextAction(
+    config: AIProviderConfig,
+    context: AgentDecisionContext,
+    signal?: AbortSignal,
+  ): Promise<AgentDecision> {
     requireModel(config);
     const url = normalizeChatUrl(config.endpoint);
     const headers: Record<string, string> = { 'Content-Type': 'application/json' };
@@ -482,7 +627,7 @@ export class OpenAICompatibleAdapter implements AIAdapter {
         { role: 'user' as const, content: buildOpenAIUserContent(userPrompt, context.screenshot) },
       ],
     };
-    const res = await fetchWithRetry(config, url, { method: 'POST', headers, body: JSON.stringify(body) }, 45000);
+    const res = await fetchWithRetry(config, url, { method: 'POST', headers, body: JSON.stringify(body) }, 45000, signal);
     const text = await res.text();
     if (!res.ok) throw classifyHttpError(config, res.status, text);
     let data: { choices?: { message?: { content?: string } }[] };
@@ -582,6 +727,7 @@ export class GeminiNativeAdapter implements AIAdapter {
         body: JSON.stringify(body),
       },
       90000,
+      opts?.signal,
     );
     const text = await res.text();
     if (!res.ok) throw classifyHttpError(config, res.status, text);
@@ -683,7 +829,11 @@ export class GeminiNativeAdapter implements AIAdapter {
     }
   }
 
-  async decideNextAction(config: AIProviderConfig, context: AgentDecisionContext): Promise<AgentDecision> {
+  async decideNextAction(
+    config: AIProviderConfig,
+    context: AgentDecisionContext,
+    signal?: AbortSignal,
+  ): Promise<AgentDecision> {
     requireModel(config);
     if (!config.apiKey) throw new ConfigError(['API key is not configured.']);
     const base = resolveGeminiBase(config);
@@ -706,6 +856,7 @@ export class GeminiNativeAdapter implements AIAdapter {
         body: JSON.stringify(body),
       },
       45000,
+      signal,
     );
     const text = await res.text();
     if (!res.ok) throw classifyHttpError(config, res.status, text);

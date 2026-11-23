@@ -1,15 +1,15 @@
 import { STAGE_LABELS, type ScanStage } from '../hooks/useScan';
 
-const ORDER: ScanStage[] = ['reading', 'inspecting', 'layout', 'responsive', 'visual', 'analyzing'];
+const ORDER: ScanStage[] = ['scanning', 'analyzing'];
 
 export default function ProgressSteps({ stage }: { stage: ScanStage }) {
-  const activeIdx = ORDER.indexOf(stage);
+  const activeIdx = Math.max(0, ORDER.indexOf(stage));
   return (
     <div className="in-card flex flex-col gap-2.5 rounded-xl p-4">
       <p className="in-title text-sm font-semibold">Scanning Frontend</p>
       {STAGE_LABELS.map(({ stage: s, label }, i) => {
-        const done = activeIdx > i || stage === 'done';
-        const active = activeIdx === i;
+        const done = stage === 'done' || activeIdx > i;
+        const active = activeIdx === i && stage !== 'done';
         return (
           <div key={s} className="flex items-center gap-2.5 text-sm">
             <span
@@ -37,6 +37,9 @@ export default function ProgressSteps({ stage }: { stage: ScanStage }) {
           }}
         />
       </div>
+      <p className="in-caption text-[11px]">
+        The page is inspected without resizing or modifying it. Evidence is only sent externally when AI analysis runs.
+      </p>
     </div>
   );
 }

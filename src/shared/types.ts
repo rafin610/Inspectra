@@ -110,6 +110,9 @@ export interface PageInfo {
   frameworkConfidence?: 'high' | 'medium' | 'low';
 }
 
+/** Where an audit came from. Local audits never contact an AI provider. */
+export type AuditMode = 'ai' | 'local';
+
 export interface ScannedElement {
   tag: string;
   role?: string;
@@ -121,6 +124,12 @@ export interface ScannedElement {
   overflow: { x: string; y: string; clipped: boolean };
   parentSelector?: string;
   isInteractive: boolean;
+  /** True when an ancestor clips horizontal overflow, so the element cannot
+   *  actually contribute to the page's horizontal scrollbar. */
+  clippedByAncestor?: boolean;
+  /** True when the element sits inside an intentionally scrollable container
+   *  (overflow-x: auto/scroll), so edge overflow is not automatically a bug. */
+  inScrollContainer?: boolean;
 }
 
 export interface LayoutSignal {
@@ -155,6 +164,7 @@ export interface ResponsiveSignal {
   fixedWidthElements: { selector: string; width: string }[];
   mediaQueryCount: number;
   hasViewportMeta: boolean;
+  viewportMetaContent?: string;
   smallTapTargets: number;
   tinyTextNodes: number;
 }
@@ -197,6 +207,7 @@ export interface PageEvidence {
   layoutSignals: LayoutSignal[];
   responsive: ResponsiveSignal;
   performance: PerformanceSummary;
+  clutter?: { selector: string; reason: string }[];
 }
 
 export interface PerformanceSummary {
@@ -215,6 +226,9 @@ export interface CrawlSummary {
   pagesFailed: number;
   scannedUrls: string[];
   failedUrls: string[];
+  /** URLs intentionally not inspected (excluded pattern, depth/page cap, or
+   *  a route that was discovered but never reached). */
+  skippedUrls?: string[];
   viewport: { width: number; height: number };
 }
 

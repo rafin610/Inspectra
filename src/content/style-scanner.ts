@@ -16,6 +16,8 @@ const STYLE_PROPS = [
   'paddingRight',
   'marginTop',
   'width',
+  'minWidth',
+  'maxWidth',
   'height',
   'display',
   'position',
@@ -26,12 +28,14 @@ const STYLE_PROPS = [
 const DEFAULTY: Record<string, string> = {
   boxShadow: 'none',
   borderTopStyle: 'none',
+  minWidth: '0px',
+  maxWidth: 'none',
 };
 
-export function readStyles(el: Element): Record<string, string> {
+export function readStyles(el: Element, providedStyle?: CSSStyleDeclaration): Record<string, string> {
   const out: Record<string, string> = {};
   try {
-    const cs = window.getComputedStyle(el as HTMLElement);
+    const cs = providedStyle ?? window.getComputedStyle(el as HTMLElement);
     for (const prop of STYLE_PROPS) {
       const v = cs[prop as keyof CSSStyleDeclaration] as unknown as string;
       if (typeof v !== 'string' || v === '') continue;
@@ -40,32 +44,35 @@ export function readStyles(el: Element): Record<string, string> {
       if (prop === 'backgroundColor' && (v === 'rgba(0, 0, 0, 0)' || v === 'transparent')) continue;
       out[prop] = v;
     }
+    // Computed width is almost always a resolved pixel value, even for fluid
+    // layouts. Preserve explicit author widths for honest fixed-width checks.
+    const inlineWidth = (el as HTMLElement).style?.width;
+    if (inlineWidth) out.inlineWidth = inlineWidth;
+    const attrWidth = el.getAttribute('width');
+    if (attrWidth && /^\d+(?:\.\d+)?(?:px)?$/.test(attrWidth.trim())) out.attrWidth = attrWidth.trim();
   } catch {
     /* ignore — element may be detached */
   }
   return out;
 }
 
-export function readOverflow(el: Element): {
+export function readOverflow(el: Element, providedStyle?: CSSStyleDeclaration): {
   x: string;
   y: string;
   clipped: boolean;
 } {
   try {
     const htmlEl = el as HTMLElement;
-    const cs = window.getComputedStyle(htmlEl);
+    const cs = providedStyle ?? window.getComputedStyle(htmlEl);
     const x = cs.overflowX || 'visible';
     const y = cs.overflowY || 'visible';
     let clipped = false;
     try {
+      const clipsX = x === 'hidden' || x === 'clip';
+      const clipsY = y === 'hidden' || y === 'clip';
       clipped =
-        htmlEl.scrollWidth > htmlEl.clientWidth + 2 ||
-        htmlEl.scrollHeight > htmlEl.clientHeight + 2;
-      // Only flag clipping when overflow is actually hidden-ish; plain
-      // scrollable regions are intentional.
-      if (x === 'auto' || x === 'scroll' || y === 'auto' || y === 'scroll') {
-        clipped = false;
-      }
+        (clipsX && htmlEl.scrollWidth > htmlEl.clientWidth + 2) ||
+        (clipsY && htmlEl.scrollHeight > htmlEl.clientHeight + 2);
     } catch {
       clipped = false;
     }

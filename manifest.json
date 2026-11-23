@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "Inspectra: Website UI & Frontend Auditor",
   "short_name": "Inspectra",
-  "version": "2.0.0",
+  "version": "2.0.1",
   "description": "AI website UI auditor: find frontend layout, responsive and accessibility issues; get actionable coding prompts.",
   "minimum_chrome_version": "114",
   "icons": {
@@ -12,6 +12,7 @@
   },
   "action": {
     "default_title": "Inspectra: Website UI & Frontend Auditor",
+    "default_popup": "popup.html",
     "default_icon": {
       "16": "icons/icon16.png",
       "48": "icons/icon48.png",
