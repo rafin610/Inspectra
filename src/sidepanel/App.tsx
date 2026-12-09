@@ -1,26 +1,60 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import Settings from '../settings/Settings';
-import type { AuditIssue, ExplorationStep, IssueCategory, IssueSeverity, StateRecord } from '../shared/types';
+import type {
+  AIInsightsResult,
+  AuditIssue,
+  AuditScoreBreakdown,
+  ExplorationStep,
+  IssueCategory,
+  IssueCertainty,
+  IssueSeverity,
+  ScanTelemetry,
+  StateRecord,
+  WebsiteAnalysis,
+} from '../shared/types';
 import AgentExploringView from './components/AgentExploringView';
+import {
+  IconAlertTriangle,
+  IconArrowLeft,
+  IconArrowRight,
+  IconBolt,
+  IconCheck,
+  IconChevronDown,
+  IconClose,
+  IconDownload,
+  IconEye,
+  IconEyeOff,
+  IconGlobe,
+  IconMinimize,
+  IconMoon,
+  IconPause,
+  IconPlay,
+  IconPointer,
+  IconSettings,
+  IconShieldCheck,
+  IconSparkles,
+  IconStop,
+  IconSun,
+} from './components/Icons';
 import IssueCard from './components/IssueCard';
 import ProgressSteps from './components/ProgressSteps';
 import PromptView from './components/PromptView';
 import { SEVERITY_DOT, SEVERITY_STYLE, severityLabel } from './components/severity';
-import { useScan, type AIStatus, type CrawlProgress, type ScanError, type SiteScanOptions } from './hooks/useScan';
+import {
+  useScan,
+  type AIAnalysisStatus,
+  type AIStatus,
+  type CrawlProgress,
+  type ScanError,
+  type SiteScanOptions,
+} from './hooks/useScan';
 import type { CrawlSummary } from '../shared/types';
 import { MSG_CLOSE_OVERLAY, MSG_MINIMIZE_OVERLAY } from '../shared/messages';
 import { sanitizeReportedUrl } from '../crawl/url-utils';
+import { useTheme } from '../shared/useTheme';
 
 type View = 'main' | 'settings';
 
-/**
- * Close asks the page's content script to remove the overlay host.
- *
- * The Inspectra UI runs inside a cross-origin iframe, so it cannot remove
- * its own overlay DOM directly. The content script owns the overlay and
- * is the only context that can detach it cleanly. We send it a message and
- * it removes #inspectra-floating-overlay-host.
- */
 function sendOverlayMessage(type: string): Promise<boolean> {
   return new Promise((resolve) => {
     try {
@@ -67,6 +101,7 @@ const CATEGORY_FILTERS: ('all' | IssueCategory)[] = [
   'visual',
   'ux',
   'content',
+  'performance',
   'cleanup',
 ];
 
@@ -83,6 +118,7 @@ const CUSTOM_CATEGORY_GROUPS: Array<{ label: string; categories: IssueCategory[]
 const ALL_AUDIT_CATEGORIES = CUSTOM_CATEGORY_GROUPS.flatMap((group) => group.categories);
 
 export default function App() {
+  const { theme, toggleTheme } = useTheme();
   const [view, setView] = useState<View>('main');
   const [filter, setFilter] = useState<(typeof FILTERS)[number]>('all');
   const [selectedIssueId, setSelectedIssueId] = useState<string | null>(null);
@@ -95,6 +131,8 @@ export default function App() {
     pageUrl,
     scannable,
     aiStatus,
+    aiAnalysisStatus,
+    aiAnalysisError,
     outcome,
     error,
     agentProgress,
@@ -108,6 +146,8 @@ export default function App() {
     pauseSiteScan,
     resumeSiteScan,
     stopSiteScan,
+    runAIAnalysis,
+    cancelAIAnalysis,
     retryLastScan,
     reset,
     refreshTab,
@@ -212,26 +252,50 @@ export default function App() {
 
   const busy = ['scanning', 'analyzing', 'exploring', 'crawling'].includes(stage);
   const reportPageUrl = sanitizeReportedUrl(outcome?.page.url || pageUrl);
+  const showingResultsBar = view === 'main' && showResults && stage === 'done';
 
   return (
     <div className="in-app flex min-h-screen flex-col">
-      {/* Header */}
-      <header className="in-header sticky top-0 z-10 px-4 py-3 backdrop-blur">
-        <div className="flex items-center justify-between">
-          <div className="flex items-center gap-2">
-            <img src="/icons/icon128.png" alt="" className="h-8 w-8 rounded-lg" />
-            <div>
-              <h1 className="in-title text-sm font-bold leading-tight">Inspectra</h1>
-              <p className="in-caption text-[11px] leading-tight">Autonomous Frontend Audit Agent</p>
+      {/* Unified Header */}
+      <header className="in-header sticky top-0 z-20">
+        <div className="flex items-center justify-between gap-2 px-3.5 py-2.5">
+          <div className="flex min-w-0 items-center gap-2.5">
+            <span className="in-logo-badge shrink-0">
+              <img src="/icons/icon128.png" alt="" className="h-6.5 w-6.5 rounded-[8px]" />
+            </span>
+            <div className="min-w-0">
+              <h1 className="in-title truncate text-[13.5px] font-bold leading-tight">Inspectra</h1>
+              <p className="in-caption truncate text-[10.5px] leading-tight">Autonomous Frontend Audit Agent</p>
             </div>
           </div>
-          <div className="flex items-center gap-1.5">
+
+          <div className="flex shrink-0 items-center gap-1.5">
             <button
               onClick={() => setView((v) => (v === 'settings' ? 'main' : 'settings'))}
-              className="in-btn-ghost px-2.5 py-1.5 text-xs font-medium"
+              className={`inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap px-2.5 py-1.5 text-[11.5px] font-semibold ${
+                view === 'settings' ? 'in-btn-accent-soft' : 'in-btn-ghost'
+              }`}
               aria-label="Settings"
             >
-              {view === 'settings' ? '← Back' : '⚙ Settings'}
+              {view === 'settings' ? (
+                <>
+                  <IconArrowLeft className="h-3.5 w-3.5" />
+                  <span>Done</span>
+                </>
+              ) : (
+                <>
+                  <IconSettings className="h-3.5 w-3.5" />
+                  <span>Settings</span>
+                </>
+              )}
+            </button>
+            <button
+              onClick={toggleTheme}
+              className="in-icon-btn"
+              aria-label={theme === 'light' ? 'Switch to dark mode' : 'Switch to light mode'}
+              title={theme === 'light' ? 'Dark mode' : 'Light mode'}
+            >
+              {theme === 'light' ? <IconMoon className="h-3.5 w-3.5" /> : <IconSun className="h-3.5 w-3.5" />}
             </button>
             <button
               onClick={() => { void minimizeOverlay(); }}
@@ -239,7 +303,7 @@ export default function App() {
               aria-label="Minimize Inspectra"
               title="Minimize (keeps session state)"
             >
-              —
+              <IconMinimize className="h-3.5 w-3.5" />
             </button>
             <button
               onClick={() => { void closeOverlay(); }}
@@ -247,42 +311,59 @@ export default function App() {
               aria-label="Close Inspectra"
               title="Close panel"
             >
-              ×
+              <IconClose className="h-3.5 w-3.5" />
             </button>
           </div>
         </div>
-        {showResults && stage === 'done' && (
-          <div className="mt-3 flex items-center justify-between gap-2">
-            <button
-              onClick={returnToHome}
-              className="in-btn-ghost flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium"
-              aria-label="Back to scan configuration"
-            >
-              <span aria-hidden="true">←</span> Back
-            </button>
-            <button
-              onClick={startNewScan}
-              className="in-btn-primary px-3 py-1.5 text-xs font-semibold"
-            >
-              New Scan
-            </button>
+
+        {/* Single Contextual Target & Action Bar */}
+        {(showingResultsBar || domain) && (
+          <div className="in-subbar flex items-center justify-between gap-2 px-3.5 py-1.5">
+            <div className="flex min-w-0 items-center gap-2">
+              {showingResultsBar && (
+                <>
+                  <button
+                    onClick={returnToHome}
+                    className="in-body inline-flex shrink-0 items-center gap-1 rounded-lg px-1.5 py-0.5 text-[11px] font-semibold hover:text-[var(--in-accent)]"
+                    aria-label="Back to scan configuration"
+                  >
+                    <IconArrowLeft className="h-3 w-3" />
+                    <span>Back</span>
+                  </button>
+                  <span className="h-3 w-px bg-[var(--in-border)]" aria-hidden="true" />
+                </>
+              )}
+              {domain && (
+                <div className="flex min-w-0 items-center gap-1.5 text-[11.5px]">
+                  <span
+                    className="h-1.5 w-1.5 shrink-0 rounded-full"
+                    style={{ background: scannable ? 'var(--in-ok)' : 'var(--in-warn)' }}
+                  />
+                  {!showingResultsBar && <span className="in-caption shrink-0">Target:</span>}
+                  <span className="in-title truncate font-mono text-[11px] font-medium">{domain}</span>
+                </div>
+              )}
+            </div>
+
+            {showingResultsBar && (
+              <button
+                onClick={startNewScan}
+                className="in-btn-primary shrink-0 px-2.5 py-1 text-[11px] font-semibold"
+              >
+                New Scan
+              </button>
+            )}
           </div>
-        )}
-        {domain && (
-          <p className="in-caption mt-1.5 truncate text-xs">
-            Target: <span className="in-body font-medium">{domain}</span>
-          </p>
         )}
       </header>
 
-      <main className="flex flex-1 flex-col gap-3 p-4">
+      <main className="relative z-10 flex flex-1 flex-col gap-3 p-3.5">
         {view === 'settings' ? (
           <div className="in-card rounded-2xl p-4">
             <Settings onChanged={() => refreshTab()} />
           </div>
         ) : stage === 'idle' || (stage === 'done' && !showResults) ? (
           <IdleView
-            domain={domain}
             pageUrl={pageUrl}
             scannable={scannable}
             aiStatus={aiStatus}
@@ -312,6 +393,13 @@ export default function App() {
           <ResultsView
             summary={outcome.audit.summary}
             overall={outcome.audit.overallAssessment}
+            auditScore={outcome.audit.auditScore}
+            telemetry={outcome.rawAnalysis?.telemetry}
+            rawAnalysis={outcome.rawAnalysis}
+            aiInsights={outcome.aiInsights}
+            aiStatus={aiStatus}
+            aiAnalysisStatus={aiAnalysisStatus}
+            aiAnalysisError={aiAnalysisError}
             providerName={outcome.providerName}
             model={outcome.model}
             auditMode={outcome.auditMode}
@@ -330,6 +418,9 @@ export default function App() {
             statesVisited={outcome.statesVisited}
             timeline={outcome.timeline}
             crawlSummary={outcome.crawlSummary}
+            onRunAIAnalysis={() => { void runAIAnalysis(); }}
+            onCancelAIAnalysis={cancelAIAnalysis}
+            onOpenSettings={() => setView('settings')}
             onExport={() => {
               const report = {
                 product: 'Inspectra',
@@ -338,9 +429,36 @@ export default function App() {
                 fallbackNotice: outcome.fallbackNotice,
                 scan: outcome.crawlSummary ?? { mode: 'quick', url: outcome.page.url, viewport: `${outcome.page.viewportWidth}x${outcome.page.viewportHeight}` },
                 provider: { name: outcome.providerName, model: outcome.model },
-                screenshotIncludedInAIRequest: outcome.hadScreenshot,
+                screenshotIncludedInAIRequest: outcome.hadScreenshot || outcome.aiInsights?.hadScreenshot || false,
                 summary: outcome.audit.summary,
                 overallAssessment: outcome.audit.overallAssessment,
+                standardScan: outcome.rawAnalysis
+                  ? {
+                      viewport: `${outcome.page.viewportWidth}x${outcome.page.viewportHeight}`,
+                      elementCount: outcome.rawAnalysis.elementCount,
+                      telemetry: outcome.rawAnalysis.telemetry ?? null,
+                      responsive: outcome.rawAnalysis.responsive,
+                      typography: outcome.rawAnalysis.typography,
+                      visual: outcome.rawAnalysis.visual,
+                    }
+                  : null,
+                localAnalysis: {
+                  auditScore: outcome.audit.auditScore ?? null,
+                  issues: outcome.audit.issues,
+                  potentialCleanup: outcome.audit.potentialCleanup,
+                },
+                aiPoweredInsights: outcome.aiInsights ?? null,
+                recommendedFixes: {
+                  local: outcome.audit.issues.map((issue) => ({
+                    id: issue.id,
+                    title: issue.title,
+                    severity: issue.severity,
+                    certainty: issue.certainty ?? 'heuristic',
+                    selector: issue.selector ?? null,
+                    recommendedFix: issue.recommendedFix,
+                  })),
+                  aiPrioritized: outcome.aiInsights?.prioritizedRecommendations ?? [],
+                },
                 issues: outcome.audit.issues,
                 potentialCleanup: outcome.audit.potentialCleanup,
                 codingPrompt: outcome.fixPrompt,
@@ -374,8 +492,8 @@ export default function App() {
         )}
       </main>
 
-      <footer className="in-footer px-4 py-2">
-        <p className="text-center text-[11px]">
+      <footer className="in-footer px-3.5 py-2">
+        <p className="text-center text-[10.5px]">
           Local-rules scans stay in your browser. AI scans send page evidence only to your configured provider.
         </p>
       </footer>
@@ -383,12 +501,9 @@ export default function App() {
   );
 }
 
-
-
 /* ── Idle View ───────────────────────────────────────────────────────────── */
 
 function IdleView({
-  domain,
   pageUrl,
   scannable,
   aiStatus,
@@ -398,7 +513,6 @@ function IdleView({
   onSettings,
   onSwitch,
 }: {
-  domain: string;
   pageUrl: string;
   scannable: boolean;
   aiStatus: AIStatus;
@@ -439,27 +553,29 @@ function IdleView({
 
   return (
     <div className="flex flex-col gap-3">
-      <div className="in-card rounded-2xl p-5 text-center">
-        <img src="/icons/icon128.png" alt="" className="mx-auto mb-3 h-16 w-16 rounded-2xl" />
-        <h2 className="in-title text-base font-bold">Frontend AI Auditor</h2>
-        <p className="in-body mx-auto mt-1.5 max-w-xs text-[13px] leading-relaxed">
-          Autonomous browser agent that explores, tests, and audits your live frontend, then generates a complete fix prompt.
-        </p>
-        {domain && (
-          <p className="in-chip mt-2 inline-block rounded-full px-3 py-1 font-mono text-xs">
-            {domain}
-          </p>
-        )}
+      {/* Main Scan Launcher Card */}
+      <div className="in-card rounded-2xl p-4">
+        <div className="flex items-start gap-3">
+          <div className="in-logo-badge shrink-0 p-1.5">
+            <img src="/icons/icon128.png" alt="" className="h-8 w-8 rounded-[9px]" />
+          </div>
+          <div className="min-w-0 flex-1">
+            <h2 className="in-title text-[14.5px] font-bold leading-snug">Frontend AI Auditor</h2>
+            <p className="in-body mt-0.5 text-[12px] leading-relaxed">
+              Inspect live DOM, layout, responsive, and accessibility issues — then generate an actionable fix prompt.
+            </p>
+          </div>
+        </div>
 
-        {/* Active AI selector */}
+        {/* Active AI selector when configured */}
         {aiStatus.kind === 'ready' && (
-          <div className="mx-auto mt-3 max-w-xs text-left">
-            <p className="in-label">Active AI Model</p>
+          <div className="in-well mt-3 flex items-center justify-between gap-2 rounded-xl px-3 py-2">
+            <span className="in-label shrink-0">Active AI</span>
             {aiStatus.all.length > 1 ? (
               <select
                 value={aiStatus.active.id}
                 onChange={(e) => onSwitch(e.target.value)}
-                className="in-input mt-1 text-xs font-medium"
+                className="in-select-compact max-w-[230px] truncate"
                 aria-label="Active AI provider"
               >
                 {aiStatus.all.map((p) => (
@@ -469,152 +585,201 @@ function IdleView({
                 ))}
               </select>
             ) : (
-              <p className="in-body mt-1 truncate text-xs font-medium">
-                {aiStatus.active.name} — <span className="font-mono">{aiStatus.active.model}</span>
-              </p>
+              <span className="in-title truncate font-mono text-[11px] font-semibold">
+                {aiStatus.active.name} · {aiStatus.active.model}
+              </span>
             )}
           </div>
         )}
 
-        <div className="mt-4 grid grid-cols-3 gap-1.5" role="tablist" aria-label="Scan mode">
+        {/* Scan Mode Switcher */}
+        <div className="in-segmented mt-3.5 grid grid-cols-3 gap-1" role="tablist" aria-label="Scan mode">
           {(['quick', 'deep', 'custom'] as const).map((scanMode) => (
             <button
               key={scanMode}
               role="tab"
               aria-selected={mode === scanMode}
               onClick={() => setMode(scanMode)}
-              className={`rounded-lg px-2 py-2 text-xs font-semibold capitalize ${mode === scanMode ? 'in-filter-active' : 'in-filter-idle'}`}
+              className={`rounded-[9px] px-2 py-1.5 text-xs font-semibold capitalize transition-all ${
+                mode === scanMode ? 'in-filter-active' : 'in-filter-idle'
+              }`}
             >
               {scanMode === 'quick' ? 'Quick' : scanMode === 'deep' ? 'Deep' : 'Custom'}
             </button>
           ))}
         </div>
 
+        <p className="in-caption mt-2 text-[11px]">
+          {mode === 'quick'
+            ? 'Audits the active page instantly at your current viewport.'
+            : mode === 'deep'
+              ? 'Same-origin crawl · up to 5 pages · depth 2 · current viewport.'
+              : 'Configure target URL, route patterns, depth, and inspection categories.'}
+        </p>
+
         {mode === 'custom' && (
-          <div className="mt-3 flex flex-col gap-2 text-left">
+          <div className="mt-3 flex flex-col gap-2.5 border-t in-divider pt-3 text-left">
             <label className="in-label">
               Starting URL
-              <input className="in-input mt-1" value={startUrl} onChange={(event) => setStartUrl(event.target.value)} />
+              <input className="in-input mt-1 font-mono" value={startUrl} onChange={(event) => setStartUrl(event.target.value)} />
             </label>
             <div className="grid grid-cols-2 gap-2">
               <label className="in-label">
                 Maximum pages
-                <input className="in-input mt-1" type="number" min={1} max={10} value={maxPages} onChange={(event) => setMaxPages(Math.max(1, Math.min(10, Number(event.target.value) || 1)))} />
+                <input className="in-input in-tabular mt-1" type="number" min={1} max={10} value={maxPages} onChange={(event) => setMaxPages(Math.max(1, Math.min(10, Number(event.target.value) || 1)))} />
               </label>
               <label className="in-label">
                 Maximum depth
-                <input className="in-input mt-1" type="number" min={0} max={5} value={maxDepth} onChange={(event) => setMaxDepth(Math.max(0, Math.min(5, Number(event.target.value) || 0)))} />
+                <input className="in-input in-tabular mt-1" type="number" min={0} max={5} value={maxDepth} onChange={(event) => setMaxDepth(Math.max(0, Math.min(5, Number(event.target.value) || 0)))} />
               </label>
             </div>
-            <label className="in-label">
-              Include URL patterns (optional, * wildcard)
-              <textarea className="in-input mt-1 min-h-14" value={includePatterns} onChange={(event) => setIncludePatterns(event.target.value)} placeholder="*/docs/*" />
-            </label>
-            <label className="in-label">
-              Exclude URL patterns (optional, * wildcard)
-              <textarea className="in-input mt-1 min-h-14" value={excludePatterns} onChange={(event) => setExcludePatterns(event.target.value)} placeholder="*/blog/*" />
-            </label>
+            <div className="grid grid-cols-2 gap-2">
+              <label className="in-label">
+                Include patterns
+                <textarea className="in-input mt-1 min-h-12 font-mono text-[11px]" value={includePatterns} onChange={(event) => setIncludePatterns(event.target.value)} placeholder="*/docs/*" />
+              </label>
+              <label className="in-label">
+                Exclude patterns
+                <textarea className="in-input mt-1 min-h-12 font-mono text-[11px]" value={excludePatterns} onChange={(event) => setExcludePatterns(event.target.value)} placeholder="*/blog/*" />
+              </label>
+            </div>
             <fieldset>
-              <legend className="in-label mb-1">Inspection categories</legend>
-              <div className="grid grid-cols-2 gap-1">
+              <legend className="in-label mb-1.5">Inspection categories</legend>
+              <div className="grid grid-cols-2 gap-1.5">
                 {CUSTOM_CATEGORY_GROUPS.map((group) => {
                   const checked = group.categories.every((category) => categories.includes(category));
                   return (
-                    <label key={group.label} className="in-chip flex items-center gap-1.5 rounded-lg px-2 py-1.5 text-[10px]">
-                      <input type="checkbox" checked={checked} onChange={() => toggleCategoryGroup(group.categories)} />
-                      {group.label}
+                    <label key={group.label} className="in-well flex cursor-pointer items-center gap-2 rounded-lg px-2.5 py-1.5 text-[11px] font-medium text-[var(--in-text)]">
+                      <input type="checkbox" className="in-check" checked={checked} onChange={() => toggleCategoryGroup(group.categories)} />
+                      <span className="truncate">{group.label}</span>
                     </label>
                   );
                 })}
               </div>
             </fieldset>
-            <p className="in-caption text-[11px]">Responsive checks use the current browser viewport. The scanner will not resize your window.</p>
-            <p className="in-caption text-[11px]">Interaction testing is a separate, current-page action and is not run during route crawling.</p>
+            <p className="in-caption text-[10.5px] leading-snug">
+              Uses the current browser viewport without resizing. Route crawling runs local checks only.
+            </p>
           </div>
         )}
 
+        {/* Primary CTA */}
         <button
           onClick={() => {
             if (mode === 'quick') onQuickScan();
             else launchSiteScan(mode);
           }}
           disabled={!scannable || (mode === 'custom' && categories.length === 0)}
-          className="in-btn-primary mt-3 flex w-full items-center justify-center gap-2 px-4 py-3 text-sm"
+          className="in-btn-primary mt-3 flex w-full items-center justify-center gap-2 px-4 py-2.5 text-[13px]"
         >
-          {mode === 'quick'
-            ? aiStatus.kind === 'ready' ? 'Run Quick Scan' : 'Run Quick Scan · Local rules'
-            : mode === 'deep'
-              ? aiStatus.kind === 'ready' ? 'Start Deep Scan · up to 5 pages' : 'Start Deep Scan · Local rules'
-              : aiStatus.kind === 'ready' ? 'Start Custom Scan' : 'Start Custom Scan · Local rules'}
+          <IconBolt className="h-3.5 w-3.5" />
+          <span>
+            {mode === 'quick'
+              ? 'Run Quick Scan'
+              : mode === 'deep'
+                ? 'Start Deep Scan · up to 5 pages'
+                : 'Start Custom Scan'}
+          </span>
         </button>
-        {aiStatus.kind !== 'ready' && (
-          <p className="in-caption mx-auto mt-1.5 max-w-xs text-[11px] leading-relaxed">
-            No AI review will run. Results use deterministic in-browser rules; page evidence stays local.
-          </p>
-        )}
+
+        <div className="mt-2 flex items-center gap-1.5 text-[11px]">
+          <IconShieldCheck className="h-3.5 w-3.5 shrink-0 text-[var(--in-ok)]" />
+          <span className="in-caption">
+            Standard Analysis runs locally without sending page data externally.
+          </span>
+        </div>
+
         {mode === 'custom' && categories.length === 0 && (
-          <p className="mt-1 text-xs text-[var(--in-warn)]">Select at least one inspection category.</p>
+          <p className="mt-1.5 text-xs font-medium text-[var(--in-warn)]">Select at least one inspection category.</p>
         )}
 
-        {mode === 'deep' && (
-          <p className="in-caption mt-2 text-xs">Same-origin routes · max 5 pages · depth 2 · current viewport only</p>
-        )}
-        <button
-          onClick={onStartAgent}
-          disabled={!scannable || aiStatus.kind !== 'ready'}
-          className="in-btn-ghost mt-2 w-full px-4 py-2 text-xs font-medium"
-        >
-          Safe interaction audit (current page)
-        </button>
-        {aiStatus.kind !== 'ready' && scannable && (
-          <p className="in-caption mt-1 text-[11px]">
-            Interaction testing requires a complete AI provider configuration because the agent needs an AI decision model.
-          </p>
-        )}
+        {/* Secondary Interaction Audit Action */}
+        <div className="mt-3 border-t in-divider pt-3">
+          <button
+            onClick={onStartAgent}
+            disabled={!scannable || aiStatus.kind !== 'ready'}
+            className="in-btn-ghost flex w-full items-center justify-between gap-2 px-3 py-2 text-left text-xs font-medium"
+          >
+            <span className="inline-flex min-w-0 items-center gap-2">
+              <IconPointer className="h-3.5 w-3.5 shrink-0 text-[var(--in-accent)]" />
+              <span className="truncate font-semibold">Safe interaction audit (current page)</span>
+            </span>
+            {aiStatus.kind === 'ready' ? (
+              <span className="in-notice-ok shrink-0 rounded-md px-1.5 py-0.5 text-[10px] font-semibold text-[var(--in-ok)]">
+                AI Agent
+              </span>
+            ) : (
+              <span className="in-chip shrink-0 rounded-md px-1.5 py-0.5 text-[10px] font-medium">
+                Needs AI API
+              </span>
+            )}
+          </button>
+        </div>
 
         {!scannable && (
-          <p className="mt-2 text-xs leading-relaxed text-[var(--in-warn)]">
+          <p className="in-notice-warn mt-2.5 rounded-xl px-3 py-2 text-xs text-[var(--in-warn)]">
             This page cannot be scanned by Chrome extensions.
           </p>
         )}
       </div>
 
+      {/* Optional AI Card */}
       {scannable && aiStatus.kind === 'none' && (
-        <div className="in-notice-warn rounded-xl p-4 text-center">
-          <p className="in-title text-sm font-medium">No AI provider configured.</p>
-          <p className="in-body mt-1 text-xs leading-relaxed">
-            Quick, Deep, and Custom scans still run with deterministic local rules. Add a provider for AI-assisted UI/UX judgment.
-          </p>
-          <button
-            onClick={onSettings}
-            className="in-btn-ghost mt-2 px-4 py-1.5 text-xs font-semibold"
-          >
-            Configure AI Provider
-          </button>
+        <div className="in-card in-card-ai rounded-2xl p-3.5">
+          <div className="flex items-start justify-between gap-3">
+            <div className="min-w-0 flex-1">
+              <div className="flex items-center gap-1.5">
+                <IconSparkles className="h-3.5 w-3.5 shrink-0 text-[var(--in-accent)]" />
+                <p className="in-title text-[13px] font-bold">AI-Powered Analysis</p>
+                <span
+                  className="rounded-md px-1.5 py-0.5 text-[9.5px] font-bold tracking-wider text-[var(--in-accent)]"
+                  style={{ background: 'var(--in-accent-wash)', border: '1px solid var(--in-accent-border)' }}
+                >
+                  OPTIONAL
+                </span>
+              </div>
+              <p className="in-body mt-1 text-[11.5px] leading-relaxed">
+                Standard Analysis works offline without an API key. Connect an AI provider anytime for deeper contextual insights and interactive agent audits.
+              </p>
+            </div>
+          </div>
+          <div className="mt-2.5 flex justify-end">
+            <button
+              onClick={onSettings}
+              className="in-btn-accent-soft inline-flex items-center gap-1.5 px-3 py-1.5 text-[11.5px] font-semibold"
+            >
+              <span>Connect AI API</span>
+              <IconArrowRight className="h-3 w-3" />
+            </button>
+          </div>
         </div>
       )}
 
       {scannable && aiStatus.kind === 'incomplete' && (
-        <div className="in-notice-warn rounded-xl p-4 text-center">
+        <div className="in-notice-warn rounded-2xl p-3.5">
           {aiStatus.blockers.map((b) => (
-            <p key={b} className="in-title text-sm font-medium">
+            <p key={b} className="in-title text-[13px] font-semibold">
               {b}
             </p>
           ))}
-          <p className="in-body mt-1 text-xs leading-relaxed">
-            Scans will use local rules until the AI configuration is complete.
+          <p className="in-body mt-1 text-[11.5px] leading-relaxed">
+            Standard Analysis still runs fully offline. Complete your provider settings to enable optional AI-Powered Analysis.
           </p>
-          <button
-            onClick={onSettings}
-            className="in-btn-ghost mt-2 px-4 py-1.5 text-xs font-semibold"
-          >
-            Open Settings
-          </button>
+          <div className="mt-2.5">
+            <button
+              onClick={onSettings}
+              className="in-btn-ghost px-3 py-1.5 text-[11.5px] font-semibold"
+            >
+              Open Settings
+            </button>
+          </div>
         </div>
       )}
     </div>
   );
 }
+
+/* ── Crawl Progress View ─────────────────────────────────────────────────── */
 
 function CrawlProgressView({
   progress,
@@ -630,35 +795,55 @@ function CrawlProgressView({
   const percent = progress ? Math.min(100, Math.round((progress.pagesScanned / progress.maxPages) * 100)) : 0;
   return (
     <div className="in-card flex flex-col gap-3 rounded-2xl p-4">
-      <div className="flex items-center justify-between">
-        <h2 className="in-title text-sm font-bold">{progress?.mode === 'custom' ? 'Custom Website Scan' : 'Deep Website Scan'}</h2>
-        <span className="in-chip rounded-full px-2 py-1 text-[11px]">{progress?.status ?? 'starting'}</span>
+      <div className="flex items-center justify-between gap-2">
+        <h2 className="in-title text-[13.5px] font-bold">
+          {progress?.mode === 'custom' ? 'Custom Website Scan' : 'Deep Website Scan'}
+        </h2>
+        <span className="in-chip rounded-full px-2.5 py-0.5 text-[10.5px] font-semibold capitalize">
+          {progress?.status ?? 'starting'}
+        </span>
       </div>
-      <p className="in-caption break-all font-mono text-xs">{progress?.currentUrl}</p>
+      <p className="in-code truncate rounded-lg px-2.5 py-1.5 font-mono text-[11px]">{progress?.currentUrl}</p>
       <div className="in-well h-1.5 overflow-hidden rounded-full">
-        <div className="h-full rounded-full transition-all" style={{ width: `${percent}%`, background: 'var(--in-accent)' }} />
+        <div className="in-progress-fill h-full rounded-full transition-all" style={{ width: `${Math.max(5, percent)}%` }} />
       </div>
-      <div className="grid grid-cols-2 gap-2 text-xs">
+      <div className="in-metric-strip grid-cols-4 text-center">
         <CrawlMetric label="Discovered" value={progress?.pagesDiscovered ?? 0} />
         <CrawlMetric label="Scanned" value={progress?.pagesScanned ?? 0} />
         <CrawlMetric label="Failed" value={progress?.pagesFailed ?? 0} />
         <CrawlMetric label="Skipped" value={progress?.pagesSkipped ?? 0} />
       </div>
-      <p className="in-caption text-[11px]">Pages are inspected in a temporary inactive tab. The active page is not navigated or resized.</p>
+      <p className="in-caption text-[11px]">
+        Pages are inspected in a temporary background tab without navigating or resizing the active tab.
+      </p>
       <div className="flex gap-2">
         {progress?.status === 'paused' ? (
-          <button onClick={onResume} className="in-btn-primary flex-1 px-3 py-2 text-xs">Resume</button>
+          <button onClick={onResume} className="in-btn-primary inline-flex flex-1 items-center justify-center gap-1.5 px-3 py-2 text-xs">
+            <IconPlay className="h-3 w-3" />
+            Resume
+          </button>
         ) : (
-          <button onClick={onPause} className="in-btn-ghost flex-1 px-3 py-2 text-xs">Pause</button>
+          <button onClick={onPause} className="in-btn-ghost inline-flex flex-1 items-center justify-center gap-1.5 px-3 py-2 text-xs font-semibold">
+            <IconPause className="h-3 w-3" />
+            Pause
+          </button>
         )}
-        <button onClick={onStop} className="in-btn-danger-ghost flex-1 px-3 py-2 text-xs">Stop scan</button>
+        <button onClick={onStop} className="in-btn-danger-ghost inline-flex flex-1 items-center justify-center gap-1.5 px-3 py-2 text-xs font-semibold">
+          <IconStop className="h-3 w-3" />
+          Stop scan
+        </button>
       </div>
     </div>
   );
 }
 
 function CrawlMetric({ label, value }: { label: string; value: number }) {
-  return <div className="in-well rounded-lg p-2"><p className="in-caption">{label}</p><p className="in-title text-sm font-bold">{value}</p></div>;
+  return (
+    <div className="in-metric-cell px-2 py-2">
+      <p className="in-caption text-[10px] font-medium">{label}</p>
+      <p className="in-title in-tabular mt-0.5 text-[13px] font-bold">{value}</p>
+    </div>
+  );
 }
 
 /* ── Results View ────────────────────────────────────────────────────────── */
@@ -666,17 +851,24 @@ function CrawlMetric({ label, value }: { label: string; value: number }) {
 function ResultsView(props: {
   summary: string;
   overall: string;
+  auditScore?: AuditScoreBreakdown;
+  telemetry?: ScanTelemetry;
+  rawAnalysis?: WebsiteAnalysis;
+  aiInsights?: AIInsightsResult;
+  aiStatus: AIStatus;
+  aiAnalysisStatus: AIAnalysisStatus;
+  aiAnalysisError: ScanError | null;
   providerName: string;
   model: string;
   auditMode: 'ai' | 'local';
   fallbackNotice?: string;
-  hadScreenshot: boolean;
+  hadScreenshot?: boolean;
   counts: Record<string, number>;
   filter: (typeof FILTERS)[number];
   setFilter: (f: (typeof FILTERS)[number]) => void;
   issues: AuditIssue[];
   totalIssues: number;
-  cleanup: import('../shared/types').CleanupSuggestion[];
+  cleanup: { id: string; element: string; reason: string; recommendation: string }[];
   prompt: string;
   pageUrl: string;
   viewport: { width: number; height: number };
@@ -684,35 +876,45 @@ function ResultsView(props: {
   statesVisited?: StateRecord[];
   timeline?: ExplorationStep[];
   crawlSummary?: CrawlSummary;
+  onRunAIAnalysis: () => void;
+  onCancelAIAnalysis: () => void;
+  onOpenSettings: () => void;
   onExport: () => void;
   onFocusIssue: (issue: AuditIssue) => void;
   onMarkerIssues: (issues: AuditIssue[]) => void;
   onScanAgain: () => void;
 }) {
-  const [categoryFilter, setCategoryFilter] = useState<(typeof CATEGORY_FILTERS)[number]>('all');
   const [markersVisible, setMarkersVisible] = useState(true);
   const [showTimeline, setShowTimeline] = useState(false);
+  const [categoryFilter, setCategoryFilter] = useState<(typeof CATEGORY_FILTERS)[number]>('all');
+  const [certaintyFilter, setCertaintyFilter] = useState<'all' | IssueCertainty>('all');
 
-  const filteredIssues = useMemo(() => {
-    if (categoryFilter === 'all') return props.issues;
-    return props.issues.filter((issue) => issue.category === categoryFilter);
-  }, [categoryFilter, props.issues]);
+  const filteredIssues = useMemo(
+    () =>
+      props.issues.filter((issue) => {
+        if (categoryFilter !== 'all' && issue.category !== categoryFilter) return false;
+        if (certaintyFilter !== 'all' && (issue.certainty ?? 'heuristic') !== certaintyFilter) return false;
+        return true;
+      }),
+    [props.issues, categoryFilter, certaintyFilter],
+  );
 
+  useEffect(() => {
+    props.onMarkerIssues(markersVisible ? filteredIssues : []);
+  }, [filteredIssues, markersVisible, props.onMarkerIssues]);
+
+  const selectedIndex = filteredIssues.findIndex((i) => i.id === props.selectedIssueId);
+  const displayIndex = selectedIndex >= 0 ? selectedIndex : 0;
   const selectedIssue =
-    filteredIssues.find((issue) => issue.id === props.selectedIssueId) ?? filteredIssues[0];
-  const selectedIndex = selectedIssue ? filteredIssues.findIndex((i) => i.id === selectedIssue.id) : -1;
+    selectedIndex >= 0
+      ? filteredIssues[selectedIndex]
+      : filteredIssues.length > 0
+        ? filteredIssues[0]
+        : null;
 
   useEffect(() => {
-    const pageIssues = filteredIssues.filter((issue) =>
-      !issue.affectedUrls?.length || issue.affectedUrls.includes(props.pageUrl),
-    );
-    props.onMarkerIssues(markersVisible ? pageIssues : []);
-  }, [filteredIssues, markersVisible, props.onMarkerIssues, props.pageUrl]);
-
-  useEffect(() => {
-    if (props.selectedIssueId) {
-      document.getElementById('inspectra-selected-issue')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
-    }
+    if (!props.selectedIssueId) return;
+    document.getElementById('inspectra-selected-issue')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
   }, [props.selectedIssueId]);
 
   function navigateIssue(offset: number) {
@@ -721,78 +923,248 @@ function ResultsView(props: {
     props.onFocusIssue(filteredIssues[nextIndex]);
   }
 
+  const scoreTone = (score: number) =>
+    score >= 85
+      ? 'var(--in-ok)'
+      : score >= 65
+        ? 'var(--in-accent)'
+        : score >= 50
+          ? 'var(--in-warn)'
+          : 'var(--in-danger)';
+
+  const priorityStyle = (priority: 'critical' | 'high' | 'medium' | 'low') => {
+    if (priority === 'critical') return 'in-sev in-sev-critical';
+    if (priority === 'high') return 'in-sev in-sev-major';
+    if (priority === 'medium') return 'in-sev in-sev-minor';
+    return 'in-sev in-sev-suggestion';
+  };
+
+  const hasStandardScan = Boolean(props.rawAnalysis || props.auditMode === 'local');
+
+  // SVG Circular Progress Gauge geometry
+  const gaugeRadius = 23;
+  const gaugeCirc = 2 * Math.PI * gaugeRadius;
+  const scoreVal = props.auditScore?.overall ?? 0;
+  const gaugeDashOffset = gaugeCirc * (1 - Math.max(0, Math.min(100, scoreVal)) / 100);
+
   return (
     <div className="flex flex-col gap-3">
-      {props.auditMode === 'local' && (
-        <div className="in-notice-warn rounded-xl p-3.5">
-          <p className="in-title text-xs font-bold">Local rules report — no AI review</p>
-          <p className="in-body mt-1 text-[12px] leading-relaxed">
-            {props.fallbackNotice || 'No AI provider was contacted. These findings come from deterministic browser-side rules and cover fewer subjective UI/UX judgments than an AI-assisted audit.'}
-          </p>
-        </div>
-      )}
-
       {props.auditMode === 'ai' && props.hadScreenshot && (
-        <div className="in-notice-info rounded-xl p-3">
-          <p className="in-body text-[12px] leading-relaxed">
+        <div className="in-notice-info rounded-2xl p-3">
+          <p className="in-body text-[11.5px] leading-relaxed">
             A downscaled screenshot of the audited viewport was included in the AI request. It may contain visible personal content.
           </p>
         </div>
       )}
 
-      {/* Summary card */}
+      {/* Crawl Coverage Card (Deep / Custom) */}
       {props.crawlSummary && (
-        <div className="in-card rounded-2xl p-4">
-          <div className="flex items-center justify-between">
-            <p className="in-label">{props.crawlSummary.mode === 'deep' ? 'Deep Scan Coverage' : 'Custom Scan Coverage'}</p>
+        <div className="in-card rounded-2xl p-3.5">
+          <div className="flex items-center justify-between gap-2">
+            <p className="in-label">
+              {props.crawlSummary.mode === 'deep' ? 'Deep Scan Coverage' : 'Custom Scan Coverage'}
+            </p>
+            <span className="in-chip in-tabular rounded-md px-2 py-0.5 font-mono text-[10px]">
+              {props.crawlSummary.viewport.width}×{props.crawlSummary.viewport.height}
+            </span>
           </div>
-          <div className="mt-2 grid grid-cols-4 gap-1.5 text-center">
+          <div className="in-metric-strip mt-2.5 grid-cols-4 text-center">
             <CrawlMetric label="Discovered" value={props.crawlSummary.pagesDiscovered} />
             <CrawlMetric label="Scanned" value={props.crawlSummary.pagesScanned} />
             <CrawlMetric label="Failed" value={props.crawlSummary.pagesFailed} />
             <CrawlMetric label="Skipped" value={props.crawlSummary.pagesSkipped} />
           </div>
-          <p className="in-caption mt-2 text-[11px]">Measured viewport: {props.crawlSummary.viewport.width}×{props.crawlSummary.viewport.height}. Other viewport sizes were not tested.</p>
-          <details className="mt-2">
-            <summary className="in-link cursor-pointer text-xs">View scanned routes</summary>
-            <ul className="mt-2 flex flex-col gap-1">
-              {props.crawlSummary.scannedUrls.map((url) => <li key={url} className="in-caption break-all font-mono text-[10px]">{url}</li>)}
-              {props.crawlSummary.failedUrls.map((url) => <li key={url} className="text-[10px] text-[var(--in-warn)]">Failed: {url}</li>)}
-              {(props.crawlSummary.skippedUrls ?? []).map((url) => <li key={url} className="in-caption break-all font-mono text-[10px]">Skipped: {url}</li>)}
-            </ul>
-          </details>
-        </div>
-      )}
-      <div className="in-card rounded-2xl p-4">
-        <div className="flex items-center justify-between">
-          <p className="in-label">Audit Summary</p>
-          <div className="flex items-center gap-2">
-            <button onClick={props.onExport} className="in-btn-ghost px-2 py-1 text-[10px] font-semibold">Export JSON</button>
-            <p className="in-caption max-w-[44%] truncate text-[11px]" title={`${props.providerName} · ${props.model}`}>
-              {props.providerName} · <span className="font-mono">{props.model}</span>
-            </p>
+          <div className="mt-2 flex flex-wrap items-center justify-between gap-2">
+            <p className="in-caption text-[10.5px]">Other viewport sizes were not tested.</p>
+            <details className="w-full">
+              <summary className="in-link cursor-pointer text-[11px]">
+                View scanned routes ({props.crawlSummary.scannedUrls.length})
+              </summary>
+              <ul className="in-well mt-2 flex flex-col gap-1 rounded-xl p-2.5">
+                {props.crawlSummary.scannedUrls.map((url) => (
+                  <li key={url} className="in-title break-all font-mono text-[10px]">{url}</li>
+                ))}
+                {props.crawlSummary.failedUrls.map((url) => (
+                  <li key={url} className="font-mono text-[10px] text-[var(--in-warn)]">Failed: {url}</li>
+                ))}
+                {(props.crawlSummary.skippedUrls ?? []).map((url) => (
+                  <li key={url} className="in-caption break-all font-mono text-[10px]">Skipped: {url}</li>
+                ))}
+              </ul>
+            </details>
           </div>
         </div>
+      )}
 
-        <p className="in-title mt-1 text-sm leading-relaxed">{props.summary}</p>
-        <p className="in-caption mt-2 text-[11px]">
-          Audited viewport: {props.viewport.width} × {props.viewport.height}.
-          Automated checks are advisory; keyboard, focus, and WCAG conformance need manual review.
+      {/* 1. Standard Scan Results & Audit Score */}
+      <div className="in-card rounded-2xl p-4">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <h2 className="in-title text-[14px] font-bold">
+              {hasStandardScan ? 'Standard Analysis' : 'Safe Interaction Audit'}
+            </h2>
+            <span className="in-notice-ok inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[10px] font-bold tracking-wide text-[var(--in-ok)]">
+              {hasStandardScan ? (
+                <>
+                  <IconShieldCheck className="h-3 w-3" />
+                  <span>LOCAL ENGINE</span>
+                </>
+              ) : (
+                <span>AI AGENT</span>
+              )}
+            </span>
+          </div>
+          <button
+            onClick={props.onExport}
+            className="in-btn-ghost inline-flex items-center gap-1.5 px-2.5 py-1 text-[11px] font-semibold"
+          >
+            <IconDownload className="h-3 w-3" />
+            <span>Export JSON</span>
+          </button>
+        </div>
+
+        <p className="in-caption mt-1 text-[11.5px] leading-relaxed">
+          {hasStandardScan
+            ? "Powered by Inspectra's built-in scanning engine. Analyze frontend issues without requiring an external AI API."
+            : `${props.providerName} · ${props.model}`}
+        </p>
+
+        {/* Transparent SVG Audit Score Panel */}
+        {props.auditScore && (
+          <div className="in-well mt-3 rounded-xl p-3">
+            <div className="flex items-center gap-3">
+              {/* SVG Circular Gauge */}
+              <div className="relative flex h-14 w-14 shrink-0 items-center justify-center">
+                <svg className="h-14 w-14 -rotate-90" viewBox="0 0 56 56" aria-hidden="true">
+                  <circle
+                    cx="28"
+                    cy="28"
+                    r={gaugeRadius}
+                    fill="none"
+                    stroke="var(--in-border)"
+                    strokeWidth="4.5"
+                  />
+                  <circle
+                    cx="28"
+                    cy="28"
+                    r={gaugeRadius}
+                    fill="none"
+                    stroke={scoreTone(scoreVal)}
+                    strokeWidth="4.5"
+                    strokeLinecap="round"
+                    strokeDasharray={gaugeCirc}
+                    strokeDashoffset={gaugeDashOffset}
+                  />
+                </svg>
+                <div className="absolute inset-0 flex flex-col items-center justify-center">
+                  <span className="in-tabular text-[15px] font-extrabold leading-none" style={{ color: scoreTone(scoreVal) }}>
+                    {scoreVal}
+                  </span>
+                  <span className="in-caption in-tabular text-[8.5px] font-semibold">/100</span>
+                </div>
+              </div>
+
+              <div className="min-w-0 flex-1">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="in-title text-[13px] font-bold">Audit Score</span>
+                  <span
+                    className="in-chip rounded-md px-2 py-0.5 text-[10.5px] font-bold"
+                    style={{ color: scoreTone(scoreVal) }}
+                  >
+                    Grade {props.auditScore.grade}
+                  </span>
+                </div>
+                <p className="in-caption in-tabular mt-0.5 text-[11px]">
+                  {props.auditScore.confirmedCount} confirmed · {props.auditScore.heuristicCount} heuristic
+                </p>
+              </div>
+            </div>
+
+            {/* Balanced 2-Column Category Matrix */}
+            <div className="mt-3 grid grid-cols-2 gap-x-4 gap-y-2 border-t in-divider pt-2.5">
+              {(
+                [
+                  ['Layout', props.auditScore.categories.layout],
+                  ['Responsive', props.auditScore.categories.responsive],
+                  ['Accessibility', props.auditScore.categories.accessibility],
+                  ['UX & Visual', props.auditScore.categories.ux],
+                  ['Performance', props.auditScore.categories.performance],
+                ] as const
+              ).map(([label, val]) => (
+                <div key={label} className="min-w-0">
+                  <div className="flex items-center justify-between text-[10.5px]">
+                    <span className="in-body truncate font-medium">{label}</span>
+                    <span className="in-title in-tabular font-bold">{val}</span>
+                  </div>
+                  <div className="mt-1 h-1.5 overflow-hidden rounded-full bg-[var(--in-border)]">
+                    <div
+                      className="h-full rounded-full transition-all"
+                      style={{ width: `${val}%`, background: scoreTone(val) }}
+                    />
+                  </div>
+                </div>
+              ))}
+            </div>
+
+            {(props.auditScore.deductions.length > 0 || props.telemetry) && (
+              <details className="mt-2.5 border-t in-divider pt-2">
+                <summary className="in-link cursor-pointer text-[11px]">
+                  Score breakdown &amp; scan telemetry
+                </summary>
+                {props.auditScore.deductions.length > 0 && (
+                  <div className="mt-2 flex flex-wrap gap-1">
+                    {props.auditScore.deductions.map((d) => (
+                      <span key={d.label} className="in-chip in-tabular rounded-md px-2 py-0.5 text-[10px]">
+                        {d.label}: −{d.points} pts ({d.count})
+                      </span>
+                    ))}
+                  </div>
+                )}
+                {props.telemetry && (
+                  <div className="mt-2 grid grid-cols-2 gap-1.5 text-[10.5px]">
+                    <span className="in-muted-box in-tabular rounded-lg px-2 py-1">
+                      DOM nodes: <strong className="in-title">{props.telemetry.domNodeCount}</strong> (depth {props.telemetry.maxDomDepth})
+                    </span>
+                    <span className="in-muted-box in-tabular rounded-lg px-2 py-1">
+                      Sampled: <strong className="in-title">{props.rawAnalysis?.elementCount ?? 0}</strong> elements
+                    </span>
+                    <span className="in-muted-box in-tabular rounded-lg px-2 py-1">
+                      Images: <strong className="in-title">{props.telemetry.imagesCount}</strong> ({props.telemetry.imagesMissingDimensions} un-sized)
+                    </span>
+                    <span className="in-muted-box in-tabular rounded-lg px-2 py-1">
+                      Blocking scripts: <strong className="in-title">{props.telemetry.blockingHeadScripts}</strong>
+                    </span>
+                    <span className="in-muted-box in-tabular rounded-lg px-2 py-1">
+                      @media rules: <strong className="in-title">{props.telemetry.responsiveMediaRules}</strong>
+                    </span>
+                    <span className="in-muted-box in-tabular rounded-lg px-2 py-1">
+                      Lazy-load gaps: <strong className="in-title">{props.telemetry.imagesMissingLazyLoad}</strong>
+                    </span>
+                  </div>
+                )}
+              </details>
+            )}
+          </div>
+        )}
+
+        <p className="in-title mt-3 text-[12.5px] leading-relaxed">{props.summary}</p>
+        <p className="in-caption mt-1 text-[10.5px]">
+          Audited viewport: {props.viewport.width} × {props.viewport.height}. Automated checks are advisory; manual keyboard &amp; WCAG checks recommended.
         </p>
 
         {props.overall && props.overall !== props.summary && (
-          <p className="in-body mt-2 border-t in-divider pt-2 text-[13px] leading-relaxed">
+          <p className="in-body mt-2 border-t in-divider pt-2 text-[12px] leading-relaxed">
             {props.overall}
           </p>
         )}
 
-        {/* Severity badges */}
+        {/* Severity summary strip */}
         <div className="mt-2.5 flex flex-wrap gap-1.5">
           {(['critical', 'major', 'minor', 'suggestion'] as IssueSeverity[]).map((s) =>
             props.counts[s] ? (
               <span
                 key={s}
-                className="in-chip inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium"
+                className="in-chip in-tabular inline-flex items-center gap-1.5 rounded-lg px-2 py-0.5 text-[11px] font-medium capitalize"
               >
                 <span className={`h-1.5 w-1.5 rounded-full ${SEVERITY_DOT[s]}`} />
                 {severityLabel(s)}: {props.counts[s]}
@@ -801,15 +1173,16 @@ function ResultsView(props: {
           )}
 
           {props.totalIssues === 0 && (
-            <span className="in-notice-ok rounded-full px-2.5 py-0.5 text-[11px] font-semibold text-[var(--in-ok)]">
-              ✓ Clean frontend: no meaningful defects found
+            <span className="in-notice-ok inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-[11px] font-semibold text-[var(--in-ok)]">
+              <IconCheck className="h-3.5 w-3.5" />
+              Clean frontend: no meaningful defects found
             </span>
           )}
         </div>
 
-        {/* Stats Row */}
+        {/* Agent Exploration Stats Row */}
         {props.statesVisited && props.statesVisited.length > 0 && (
-          <div className="in-body mt-3 flex items-center justify-between border-t in-divider pt-2 text-[11px]">
+          <div className="in-body in-tabular mt-3 flex items-center justify-between border-t in-divider pt-2.5 text-[11px]">
             <span>
               States explored: <strong className="in-title">{props.statesVisited.length}</strong>
             </span>
@@ -826,136 +1199,390 @@ function ResultsView(props: {
         )}
       </div>
 
+      {/* 2. Optional AI-Powered Analysis Section (Standard scans only) */}
+      {hasStandardScan && props.rawAnalysis && (
+        <div className="in-card in-card-ai rounded-2xl p-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-1.5">
+              <IconSparkles className="h-4 w-4 text-[var(--in-accent)]" />
+              <h2 className="in-title text-[13.5px] font-bold">AI-Powered Analysis</h2>
+            </div>
+            <span
+              className="rounded-md px-2 py-0.5 text-[9.5px] font-bold tracking-wider text-[var(--in-accent)]"
+              style={{ background: 'var(--in-accent-wash)', border: '1px solid var(--in-accent-border)' }}
+            >
+              OPTIONAL · API REQUIRED
+            </span>
+          </div>
+          <p className="in-body mt-1.5 text-[12px] leading-relaxed">
+            Want deeper insights? Connect your own AI API to unlock advanced contextual analysis, smarter recommendations, and more detailed frontend improvement suggestions.
+          </p>
+
+          {props.aiStatus.kind !== 'ready' ? (
+            <div className="mt-3">
+              {props.aiStatus.kind === 'incomplete' && props.aiStatus.blockers[0] && (
+                <p className="mb-2 text-xs font-medium text-[var(--in-warn)]">
+                  {props.aiStatus.blockers[0]}
+                </p>
+              )}
+              <button
+                onClick={props.onOpenSettings}
+                className="in-btn-primary flex w-full items-center justify-center gap-1.5 px-4 py-2 text-xs font-semibold"
+              >
+                <span>Connect AI API</span>
+                <IconArrowRight className="h-3.5 w-3.5" />
+              </button>
+              <p className="in-caption mt-1.5 text-center text-[11px]">
+                Use your own API key to unlock more powerful AI-driven insights.
+              </p>
+            </div>
+          ) : props.aiAnalysisStatus === 'loading' ? (
+            <div className="in-well mt-3 flex flex-col gap-2 rounded-xl p-3.5 text-center">
+              <div className="flex items-center justify-center gap-2">
+                <span
+                  className="h-2 w-2 animate-pulse rounded-full"
+                  style={{ background: 'var(--in-accent)', boxShadow: '0 0 8px var(--in-accent)' }}
+                />
+                <p className="in-title text-xs font-semibold">
+                  Running AI analysis with {props.aiStatus.active.name} ({props.aiStatus.active.model})…
+                </p>
+              </div>
+              <p className="in-caption text-[11px]">
+                Analyzing collected scan findings and page evidence contextually.
+              </p>
+              <button
+                onClick={props.onCancelAIAnalysis}
+                className="in-btn-ghost mx-auto mt-1 px-4 py-1 text-xs font-medium"
+              >
+                Cancel
+              </button>
+            </div>
+          ) : (
+            <div className="mt-3">
+              <div className="in-well mb-2.5 flex items-center justify-between gap-2 rounded-xl px-3 py-2 text-[11px]">
+                <span className="in-caption shrink-0">Configured provider</span>
+                <span className="in-title truncate font-mono font-semibold">
+                  {props.aiStatus.active.name} · {props.aiStatus.active.model}
+                </span>
+              </div>
+
+              {props.aiAnalysisStatus === 'error' && props.aiAnalysisError && (
+                <div className="in-notice-error mb-3 rounded-xl p-3 text-left">
+                  <p className="text-xs font-bold text-[var(--in-danger)]">AI analysis failed</p>
+                  {props.aiAnalysisError.kind === 'ai' ? (
+                    <>
+                      <p className="in-title mt-1 text-xs">{props.aiAnalysisError.info.reason}</p>
+                      <ul className="in-body mt-1 list-disc pl-4 text-[11px]">
+                        {props.aiAnalysisError.info.solutions.map((s) => (
+                          <li key={s}>{s}</li>
+                        ))}
+                      </ul>
+                    </>
+                  ) : props.aiAnalysisError.kind === 'blockers' ? (
+                    <p className="in-title mt-1 text-xs">{props.aiAnalysisError.blockers[0]}</p>
+                  ) : (
+                    <p className="in-title mt-1 text-xs">{props.aiAnalysisError.message}</p>
+                  )}
+                  <button
+                    onClick={props.onOpenSettings}
+                    className="in-link mt-1.5 inline-flex items-center gap-1 text-[11px]"
+                  >
+                    <span>Review provider settings</span>
+                    <IconArrowRight className="h-3 w-3" />
+                  </button>
+                </div>
+              )}
+
+              <button
+                onClick={props.onRunAIAnalysis}
+                className={
+                  props.aiInsights
+                    ? 'in-btn-ghost flex w-full items-center justify-center gap-1.5 px-4 py-2 text-xs font-semibold'
+                    : 'in-btn-primary flex w-full items-center justify-center gap-1.5 px-4 py-2 text-xs font-semibold'
+                }
+              >
+                <IconSparkles className="h-3.5 w-3.5" />
+                <span>{props.aiInsights ? 'Re-run AI Analysis' : 'Run AI Analysis'}</span>
+              </button>
+              <p className="in-caption mt-1.5 text-center text-[11px]">
+                Use your own API key to unlock more powerful AI-driven insights.
+              </p>
+            </div>
+          )}
+
+          {/* 3. AI-Powered Insights & 4. Recommended Fixes */}
+          {props.aiInsights && (
+            <div className="mt-4 flex flex-col gap-3 border-t in-divider pt-3.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="in-title text-[11.5px] font-bold uppercase tracking-wider">AI-Powered Insights</span>
+                <span className="in-chip rounded-md px-2 py-0.5 font-mono text-[10px] font-semibold">
+                  {props.aiInsights.providerName} · {props.aiInsights.model}
+                </span>
+              </div>
+
+              <div className="in-notice-info rounded-xl p-3">
+                <p className="in-label">Contextual Quality Summary</p>
+                <p className="in-title mt-1 text-xs leading-relaxed">{props.aiInsights.qualitySummary}</p>
+              </div>
+
+              {props.aiInsights.rootCauseThemes.length > 0 && (
+                <div className="flex flex-col gap-1.5">
+                  <p className="in-label">Root-Cause Themes</p>
+                  {props.aiInsights.rootCauseThemes.map((theme, idx) => (
+                    <div key={idx} className="in-well rounded-xl p-2.5">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <p className="in-title text-xs font-bold">{theme.theme}</p>
+                        {theme.relatedIssueIds.map((id) => (
+                          <span key={id} className="in-chip rounded px-1.5 py-0.5 font-mono text-[10px]">
+                            {id}
+                          </span>
+                        ))}
+                      </div>
+                      <p className="in-body mt-1 text-[11.5px] leading-relaxed">{theme.explanation}</p>
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              {props.aiInsights.complexLayoutInsights.length > 0 && (
+                <div className="flex flex-col gap-1">
+                  <p className="in-label">Layout &amp; Responsive Context</p>
+                  <ul className="in-body list-disc space-y-1 pl-4 text-[11.5px] leading-relaxed">
+                    {props.aiInsights.complexLayoutInsights.map((insight, idx) => (
+                      <li key={idx}>{insight}</li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+
+              {props.aiInsights.prioritizedRecommendations.length > 0 && (
+                <div className="flex flex-col gap-2">
+                  <p className="in-label">Recommended Fixes (AI Prioritized)</p>
+                  {props.aiInsights.prioritizedRecommendations.map((rec, idx) => (
+                    <div key={idx} className="in-well rounded-xl p-3">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className={priorityStyle(rec.priority)}>{rec.priority}</span>
+                        {rec.relatedIssueIds?.map((id) => (
+                          <span key={id} className="in-chip rounded px-1.5 py-0.5 font-mono text-[10px]">
+                            {id}
+                          </span>
+                        ))}
+                      </div>
+                      <p className="in-title mt-1.5 text-xs font-bold">{rec.title}</p>
+                      {(rec.selector || rec.affectedElement) && (
+                        <p className="in-code in-code-text mt-1 inline-block max-w-full truncate rounded px-1.5 py-0.5 font-mono text-[10px]">
+                          {rec.selector || rec.affectedElement}
+                        </p>
+                      )}
+                      <p className="in-body mt-1.5 text-[11.5px] leading-relaxed">{rec.explanation}</p>
+                      <p className="in-title mt-1.5 text-[11.5px] leading-relaxed">
+                        <span className="in-caption font-semibold uppercase text-[10px]">Approach: </span>
+                        {rec.implementationApproach}
+                      </p>
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              {props.aiInsights.contextualIssues.length > 0 && (
+                <div className="flex flex-col gap-2">
+                  <p className="in-label">
+                    Additional AI Contextual Findings ({props.aiInsights.contextualIssues.length})
+                  </p>
+                  {props.aiInsights.contextualIssues.map((issue, idx) => (
+                    <IssueCard
+                      key={issue.id || idx}
+                      issue={issue}
+                      index={idx}
+                      pageUrl={props.pageUrl}
+                      onSelect={() => props.onFocusIssue(issue)}
+                    />
+                  ))}
+                </div>
+              )}
+
+              <div className="in-well rounded-xl p-2.5">
+                <p className="in-label">Priority Roadmap</p>
+                <p className="in-body mt-0.5 text-[11.5px] leading-relaxed">{props.aiInsights.overallAssessment}</p>
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+
       {/* Exploration Timeline Drawer */}
       {showTimeline && props.timeline && (
         <div className="in-card flex flex-col gap-2 rounded-2xl p-3.5">
           <div className="flex items-center justify-between">
-            <h3 className="in-body text-xs font-bold uppercase tracking-wider">Exploration Timeline</h3>
-            <span className="in-caption text-[11px]">{props.timeline.length} actions</span>
+            <h3 className="in-label">Exploration Timeline</h3>
+            <span className="in-caption in-tabular text-[11px]">{props.timeline.length} actions</span>
           </div>
-          <div className="flex max-h-56 flex-col gap-1.5 overflow-y-auto pr-1">
+          <div className="flex max-h-56 flex-col gap-1.5 overflow-y-auto pr-0.5">
             {props.timeline.map((step, idx) => (
-              <div key={idx} className="in-muted-box flex items-start gap-2 rounded-lg p-2 text-xs">
-                <span className="in-code mt-0.5 shrink-0 rounded px-1.5 py-0.5 font-mono text-[9px] font-bold uppercase">
+              <div key={idx} className="in-well flex items-start gap-2 rounded-xl px-2.5 py-2 text-xs">
+                <span className="in-chip mt-0.5 shrink-0 rounded px-1.5 py-0.5 font-mono text-[9.5px] font-bold uppercase">
                   {step.action.action}
                 </span>
                 <div className="min-w-0 flex-1">
-                  <p className="in-title truncate">{step.description}</p>
+                  <p className="in-title truncate text-[12px]">{step.description}</p>
                   <p className="in-caption font-mono text-[10px]">{step.stateId}</p>
                 </div>
-                <span className="in-caption">{step.result?.success ? '✓' : '•'}</span>
+                <span className="in-caption shrink-0 pt-0.5">
+                  {step.result?.success ? <IconCheck className="h-3.5 w-3.5 text-[var(--in-ok)]" /> : '•'}
+                </span>
               </div>
             ))}
           </div>
         </div>
       )}
 
-      {/* Severity Filter Tabs */}
+      {/* Findings Filter Console & Active Marker Controls */}
       {props.totalIssues > 0 && (
-        <div className="flex flex-wrap gap-1.5">
-          {FILTERS.map((f) => (
-            <button
-              key={f}
-              onClick={() => props.setFilter(f)}
-              className={`rounded-full px-2.5 py-1 text-[11px] font-semibold transition-colors ${
-                props.filter === f ? 'in-filter-active' : 'in-filter-idle'
-              }`}
-            >
-              {f === 'all'
-                ? `All (${props.totalIssues})`
-                : `${severityLabel(f)}${props.counts[f] ? ` (${props.counts[f]})` : ''}`}
-            </button>
-          ))}
-        </div>
-      )}
-
-      {/* Markers & Category Bar */}
-      {props.totalIssues > 0 && (
-        <div className="in-card flex flex-col gap-2 rounded-2xl p-3">
-          <div className="flex items-center justify-between gap-2">
-            <span className="in-body text-xs font-semibold">
-              {markersVisible
-                ? `${filteredIssues.filter((i) => i.selector).length} mapped markers`
-                : 'Markers hidden'}
-            </span>
-            <button
-              onClick={() => setMarkersVisible((v) => !v)}
-              className="in-btn-ghost px-2.5 py-1 text-[11px] font-semibold"
-            >
-              {markersVisible ? 'Hide Markers' : 'Show Markers'}
-            </button>
+        <div className="in-card flex flex-col gap-2.5 rounded-2xl p-3.5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <p className="in-label in-tabular">
+              {hasStandardScan ? 'Local Analysis Findings' : 'Audit Findings'} ({filteredIssues.length} of {props.totalIssues})
+            </p>
+            {hasStandardScan && (
+              <div className="in-segmented inline-flex gap-0.5 p-0.5">
+                {(['all', 'confirmed', 'heuristic'] as const).map((kind) => (
+                  <button
+                    key={kind}
+                    onClick={() => setCertaintyFilter(kind)}
+                    className={`rounded-lg px-2 py-0.5 text-[10px] font-semibold capitalize ${
+                      certaintyFilter === kind ? 'in-filter-active' : 'in-filter-idle'
+                    }`}
+                  >
+                    {kind}
+                  </button>
+                ))}
+              </div>
+            )}
           </div>
 
-          <div className="flex flex-wrap gap-1.5">
-            {CATEGORY_FILTERS.map((category) => (
+          {/* Severity Filter Tabs */}
+          <div className="flex flex-wrap gap-1">
+            {FILTERS.map((f) => (
               <button
-                key={category}
-                onClick={() => setCategoryFilter(category)}
-                className={`rounded-full px-2 py-1 text-[10px] font-semibold capitalize ${
-                  categoryFilter === category ? 'in-filter-active' : 'in-chip-btn'
+                key={f}
+                onClick={() => props.setFilter(f)}
+                className={`in-tabular rounded-lg px-2.5 py-1 text-[11px] font-semibold capitalize transition-colors ${
+                  props.filter === f ? 'in-filter-active' : 'in-filter-idle'
                 }`}
               >
-                {category === 'all' ? 'All categories' : category}
+                {f === 'all'
+                  ? `All (${props.totalIssues})`
+                  : `${severityLabel(f)}${props.counts[f] ? ` (${props.counts[f]})` : ''}`}
               </button>
             ))}
           </div>
 
-          {/* Focused Issue Highlight */}
+          {/* Single-row Category Filter Dropdown + Overlay Markers Toggle */}
+          <div className="flex items-center justify-between gap-2 border-t in-divider pt-2.5">
+            <div className="relative flex-1">
+              <select
+                value={categoryFilter}
+                onChange={(e) => setCategoryFilter(e.target.value as (typeof CATEGORY_FILTERS)[number])}
+                aria-label="Filter category"
+                className="in-select-compact w-full capitalize"
+              >
+                {CATEGORY_FILTERS.map((category) => (
+                  <option key={category} value={category} className="capitalize">
+                    {category === 'all' ? 'All categories' : `Category: ${category === 'ux' ? 'UX' : category}`}
+                  </option>
+                ))}
+              </select>
+              <IconChevronDown className="in-caption pointer-events-none absolute right-2 top-1/2 h-3.5 w-3.5 -translate-y-1/2" />
+            </div>
+
+            <button
+              onClick={() => setMarkersVisible((v) => !v)}
+              className="in-btn-ghost in-tabular inline-flex shrink-0 items-center gap-1.5 px-2.5 py-1.5 text-[11px] font-semibold"
+              title={markersVisible ? 'Hide page issue markers' : 'Show page issue markers'}
+            >
+              {markersVisible ? <IconEyeOff className="h-3.5 w-3.5" /> : <IconEye className="h-3.5 w-3.5" />}
+              <span>
+                {markersVisible
+                  ? `Hide Markers (${filteredIssues.filter((i) => i.selector).length})`
+                  : 'Show Markers'}
+              </span>
+            </button>
+          </div>
+
+          {/* Focused Issue Inspector */}
           {selectedIssue && (
-            <div className="border-t in-divider pt-2">
+            <div className="border-t in-divider pt-2.5">
               <div className="mb-2 flex items-center justify-between">
-                <span className="in-caption text-[11px] font-semibold">
-                  Issue {selectedIndex + 1} of {filteredIssues.length}
+                <span className="in-caption in-tabular text-[11px] font-semibold">
+                  Focused issue {displayIndex + 1} of {filteredIssues.length}
                 </span>
-                <div className="flex gap-1.5">
+                <div className="flex gap-1">
                   <button
                     onClick={() => navigateIssue(-1)}
-                    className="in-btn-ghost px-2 py-0.5 text-xs"
+                    className="in-btn-ghost inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-medium"
                   >
-                    ← Prev
+                    <IconArrowLeft className="h-3 w-3" />
+                    Prev
                   </button>
                   <button
                     onClick={() => navigateIssue(1)}
-                    className="in-btn-ghost px-2 py-0.5 text-xs"
+                    className="in-btn-ghost inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-medium"
                   >
-                    Next →
+                    Next
+                    <IconArrowRight className="h-3 w-3" />
                   </button>
                 </div>
               </div>
 
               <div id="inspectra-selected-issue" className="in-notice-info rounded-xl p-3">
-                <div className="flex items-center gap-2">
-                  <span className={`${SEVERITY_STYLE[selectedIssue.severity]}`}>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span className={SEVERITY_STYLE[selectedIssue.severity]}>
                     {severityLabel(selectedIssue.severity)}
                   </span>
-                  <span className="in-caption text-[10px] font-semibold uppercase">
+                  <span className="in-chip rounded px-1.5 py-0.5 text-[10px] font-semibold capitalize">
                     {selectedIssue.category}
                   </span>
-                  <span className="in-caption ml-auto text-[10px] font-semibold">
+                  {selectedIssue.certainty && (
+                    <span className="in-chip rounded px-1.5 py-0.5 text-[10px] font-semibold capitalize">
+                      {selectedIssue.certainty}
+                    </span>
+                  )}
+                  <span className="in-caption in-tabular ml-auto text-[10.5px] font-semibold">
                     {Math.round(selectedIssue.confidence * 100)}% conf
                   </span>
                 </div>
 
-                <h3 className="in-title mt-2 text-sm font-bold">
+                <h3 className="in-title mt-2 text-[13px] font-bold leading-snug">
                   {selectedIssue.title || selectedIssue.problem}
                 </h3>
 
                 {selectedIssue.selector ? (
-                  <p className="in-caption mt-1 break-all font-mono text-[10px]">{selectedIssue.selector}</p>
+                  <p className="in-code in-code-text mt-1 inline-block max-w-full break-all rounded px-2 py-0.5 font-mono text-[10px]">
+                    {selectedIssue.selector}
+                  </p>
                 ) : (
                   <p className="in-caption mt-1 text-[11px]">Visual observation (mapping unavailable)</p>
                 )}
 
                 <DetailField label="Evidence" value={selectedIssue.evidence} />
-                {selectedIssue.affectedUrls?.length && <DetailField label={`Affected routes (${selectedIssue.occurrenceCount ?? selectedIssue.affectedUrls.length})`} value={selectedIssue.affectedUrls.join('\n')} />}
+                {selectedIssue.affectedUrls?.length && (
+                  <DetailField
+                    label={`Affected routes (${selectedIssue.affectedUrls.length}${
+                      selectedIssue.occurrenceCount && selectedIssue.occurrenceCount > selectedIssue.affectedUrls.length
+                        ? ` · ${selectedIssue.occurrenceCount} occurrences`
+                        : ''
+                    })`}
+                    value={selectedIssue.affectedUrls.join('\n')}
+                  />
+                )}
                 {selectedIssue.rootCause && <DetailField label="Root Cause" value={selectedIssue.rootCause} />}
-                {selectedIssue.whyItMatters && <DetailField label="User Impact" value={selectedIssue.whyItMatters} />}
-                <DetailField label="Suggested Fix" value={selectedIssue.suggestedFix || selectedIssue.recommendedFix} />
+                {selectedIssue.whyItMatters && <DetailField label="Why It Matters" value={selectedIssue.whyItMatters} />}
+                <DetailField label="Recommended Fix" value={selectedIssue.suggestedFix || selectedIssue.recommendedFix} />
 
                 {selectedIssue.selector && (
                   <button
                     onClick={() => props.onFocusIssue(selectedIssue)}
-                    className="in-btn-primary mt-3 px-3 py-1.5 text-xs"
+                    className="in-btn-primary mt-2.5 px-3 py-1.5 text-[11.5px]"
                   >
                     Focus on Page
                   </button>
@@ -981,23 +1608,23 @@ function ResultsView(props: {
 
       {/* Cleanup Suggestions */}
       {props.cleanup.length > 0 && (
-        <div className="rounded-xl p-4" style={{ border: '1px solid rgba(167,139,250,0.35)', background: 'rgba(167,139,250,0.06)' }}>
-          <p className="text-sm font-bold text-[#c4b0f7]">Potential Cleanup Candidates</p>
-          <p className="text-xs text-[#9d8bd4]">Verify business purpose before removing.</p>
-          <div className="mt-2 flex flex-col gap-2">
+        <div className="in-cleanup-box rounded-2xl p-3.5">
+          <p className="in-cleanup-title text-[13px] font-bold">Potential Cleanup Candidates</p>
+          <p className="in-cleanup-sub mt-0.5 text-[11.5px]">Verify business purpose before removing.</p>
+          <div className="mt-2.5 flex flex-col gap-2">
             {props.cleanup.map((c) => (
-              <div key={c.id} className="in-card rounded-lg p-3">
-                <p className="font-mono text-[11px] text-[#c4b0f7]">{c.element}</p>
-                <p className="in-body mt-1 text-[13px]">{c.reason}</p>
-                <p className="in-caption mt-1 text-[13px]">{c.recommendation}</p>
+              <div key={c.id} className="in-card rounded-xl p-3">
+                <p className="in-cleanup-code font-mono text-[11px]">{c.element}</p>
+                <p className="in-body mt-1 text-[12px]">{c.reason}</p>
+                <p className="in-caption mt-1 text-[12px]">{c.recommendation}</p>
               </div>
             ))}
           </div>
         </div>
       )}
 
-      {/* Copy-Ready AI Fix Prompt */}
-      <PromptView prompt={props.prompt} onScanAgain={props.onScanAgain} />
+      {/* 5. Copy-Ready Coding AI Prompt */}
+      <PromptView prompt={props.prompt} onScanAgain={props.onScanAgain} hasAIInsights={Boolean(props.aiInsights)} />
     </div>
   );
 }
@@ -1005,8 +1632,8 @@ function ResultsView(props: {
 function DetailField({ label, value }: { label: string; value: string }) {
   return (
     <div className="mt-2">
-      <p className="in-caption text-[10px] font-bold uppercase tracking-wide">{label}</p>
-      <p className="in-body mt-0.5 text-xs leading-relaxed">{value}</p>
+      <p className="in-label">{label}</p>
+      <p className="in-body mt-0.5 text-[11.5px] leading-relaxed">{value}</p>
     </div>
   );
 }
@@ -1027,17 +1654,19 @@ function ErrorView({
   const isBlocker = error.kind === 'blockers';
   return (
     <div className="in-card rounded-2xl p-5 text-center">
-      <p className="text-2xl">⚠️</p>
-      <h2 className="in-title mt-1 text-sm font-bold">Audit Didn't Complete</h2>
+      <div className="in-notice-warn mx-auto flex h-10 w-10 items-center justify-center rounded-xl text-[var(--in-warn)]">
+        <IconAlertTriangle className="h-5 w-5" />
+      </div>
+      <h2 className="in-title mt-3 text-[14px] font-bold">Audit Didn't Complete</h2>
 
       {error.kind === 'message' && (
-        <p className="in-body mx-auto mt-1.5 max-w-xs text-[13px] leading-relaxed">{error.message}</p>
+        <p className="in-body mx-auto mt-1.5 max-w-xs text-[12.5px] leading-relaxed">{error.message}</p>
       )}
 
       {error.kind === 'blockers' && (
         <div className="mx-auto mt-1.5 max-w-xs">
           {error.blockers.map((b) => (
-            <p key={b} className="in-title text-[13px] font-medium leading-relaxed">
+            <p key={b} className="in-title text-[12.5px] font-medium leading-relaxed">
               {b}
             </p>
           ))}
@@ -1050,16 +1679,16 @@ function ErrorView({
       )}
 
       {error.kind === 'ai' && (
-        <div className="in-well mx-auto mt-2 max-w-xs rounded-xl p-3 text-left">
+        <div className="in-well mx-auto mt-3 max-w-xs rounded-xl p-3 text-left">
           <p className="in-caption text-xs">
             Provider: <span className="in-title font-semibold">{error.info.providerName}</span>
           </p>
           <p className="in-caption mt-0.5 font-mono text-xs">
             Model: <span className="in-title font-semibold">{error.info.model || '(none)'}</span>
           </p>
-          <p className="in-title mt-2 text-[13px] font-medium leading-relaxed">Error: {error.info.reason}</p>
-          <p className="in-caption mt-2 text-xs font-semibold uppercase tracking-wide">Possible solutions</p>
-          <ul className="in-body mt-1 list-disc pl-4 text-left text-xs leading-relaxed">
+          <p className="in-title mt-2 text-xs font-medium leading-relaxed">Error: {error.info.reason}</p>
+          <p className="in-label mt-2">Possible solutions</p>
+          <ul className="in-body mt-1 list-disc pl-4 text-left text-[11.5px] leading-relaxed">
             {error.info.solutions.map((s) => (
               <li key={s}>{s}</li>
             ))}
@@ -1072,7 +1701,7 @@ function ErrorView({
           <>
             <button
               onClick={onSettings}
-              className="in-btn-primary flex-1 px-4 py-2.5 text-sm"
+              className="in-btn-primary flex-1 px-4 py-2 text-xs font-semibold"
             >
               Open Settings
             </button>
@@ -1080,7 +1709,7 @@ function ErrorView({
               <button
                 onClick={onRetry}
                 disabled={!scannable}
-                className="in-btn-ghost px-4 py-2.5 text-sm font-medium"
+                className="in-btn-ghost px-4 py-2 text-xs font-semibold"
               >
                 Retry
               </button>
@@ -1090,7 +1719,7 @@ function ErrorView({
           <button
             onClick={onRetry}
             disabled={!scannable}
-            className="in-btn-primary flex-1 px-4 py-2.5 text-sm"
+            className="in-btn-primary flex-1 px-4 py-2 text-xs font-semibold"
           >
             Try Again
           </button>

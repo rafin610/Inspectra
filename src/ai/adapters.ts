@@ -1,10 +1,16 @@
 import { generateFixPrompt } from './prompt-generator';
-import { AUDIT_SYSTEM_PROMPT, buildAuditUserPrompt } from './prompts';
+import {
+  AI_INSIGHTS_SYSTEM_PROMPT,
+  AUDIT_SYSTEM_PROMPT,
+  buildAuditUserPrompt,
+  buildContextualAIUserPrompt,
+} from './prompts';
 import { AGENT_SYSTEM_PROMPT, buildAgentDecisionPrompt } from '../agent/context-engine';
-import { extractJson, normalizeIssue, validateAuditResult } from './schemas';
+import { extractJson, normalizeIssue, validateAIInsightsResult, validateAuditResult } from './schemas';
 import { redactSecrets } from '../shared/redaction';
 import type {
   AIAdapterFormat,
+  AIInsightsResult,
   AIProviderConfig,
   ActionTarget,
   AgentDecision,
@@ -425,6 +431,12 @@ export interface AIAdapter {
   /** Human list of configuration gaps; empty means scannable. */
   validate(config: AIProviderConfig): string[];
   analyze(config: AIProviderConfig, input: WebsiteAnalysis, opts?: AnalyzeOpts): Promise<AuditResult>;
+  analyzeInsights(
+    config: AIProviderConfig,
+    input: WebsiteAnalysis,
+    localAudit: AuditResult,
+    opts?: AnalyzeOpts,
+  ): Promise<AIInsightsResult>;
   decideNextAction(
     config: AIProviderConfig,
     context: AgentDecisionContext,
@@ -438,6 +450,7 @@ export interface AIAdapter {
     page: WebsiteAnalysis['page'],
     explorationHistory?: ExplorationStep[],
     statesVisited?: StateRecord[],
+    aiInsights?: AIInsightsResult,
   ): string;
 }
 
@@ -544,6 +557,63 @@ export class OpenAICompatibleAdapter implements AIAdapter {
       });
     }
     return validateAuditResult(extractJson(reply));
+  }
+
+  async analyzeInsights(
+    config: AIProviderConfig,
+    input: WebsiteAnalysis,
+    localAudit: AuditResult,
+    opts?: AnalyzeOpts,
+  ): Promise<AIInsightsResult> {
+    requireModel(config);
+    const url = normalizeChatUrl(config.endpoint);
+    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+    if (config.apiKey) headers.Authorization = `Bearer ${config.apiKey}`;
+    const body = {
+      model: config.model.trim(),
+      temperature: 0.3,
+      max_tokens: 5500,
+      response_format: { type: 'json_object' as const },
+      messages: [
+        { role: 'system' as const, content: AI_INSIGHTS_SYSTEM_PROMPT },
+        {
+          role: 'user' as const,
+          content: buildOpenAIUserContent(buildContextualAIUserPrompt(input, localAudit), opts?.screenshot),
+        },
+      ],
+    };
+    const res = await fetchWithRetry(config, url, { method: 'POST', headers, body: JSON.stringify(body) }, 90000, opts?.signal);
+    const text = await res.text();
+    if (!res.ok) throw classifyHttpError(config, res.status, text);
+    let data: { choices?: { message?: { content?: string } }[] };
+    try {
+      data = JSON.parse(text);
+    } catch {
+      throw new AuditError({
+        providerName: config.name,
+        model: config.model,
+        endpoint: endpointHost(config),
+        reason: 'The provider returned an unreadable response.',
+        solutions: ['Use Test Connection in Settings.', 'Verify the endpoint speaks the OpenAI chat-completions format.'],
+        retryable: false,
+      });
+    }
+    const reply = data.choices?.[0]?.message?.content ?? '';
+    if (!reply.trim()) {
+      throw new AuditError({
+        providerName: config.name,
+        model: config.model,
+        endpoint: endpointHost(config),
+        reason: 'The provider returned an empty response.',
+        solutions: ['Try running AI analysis again.', 'Verify the configured model supports chat completions.'],
+        retryable: true,
+      });
+    }
+    return validateAIInsightsResult(extractJson(reply), {
+      providerName: config.name,
+      model: config.model,
+      hadScreenshot: Boolean(opts?.screenshot),
+    });
   }
 
   async listModels(config: AIProviderConfig): Promise<string[]> {
@@ -653,8 +723,9 @@ export class OpenAICompatibleAdapter implements AIAdapter {
     page: WebsiteAnalysis['page'],
     explorationHistory?: ExplorationStep[],
     statesVisited?: StateRecord[],
+    aiInsights?: AIInsightsResult,
   ): string {
-    return generateFixPrompt(audit, page, explorationHistory, statesVisited);
+    return generateFixPrompt(audit, page, explorationHistory, statesVisited, aiInsights);
   }
 }
 
@@ -756,6 +827,69 @@ export class GeminiNativeAdapter implements AIAdapter {
       });
     }
     return validateAuditResult(extractJson(reply));
+  }
+
+  async analyzeInsights(
+    config: AIProviderConfig,
+    input: WebsiteAnalysis,
+    localAudit: AuditResult,
+    opts?: AnalyzeOpts,
+  ): Promise<AIInsightsResult> {
+    requireModel(config);
+    if (!config.apiKey) throw new ConfigError(['API key is not configured.']);
+    const base = resolveGeminiBase(config);
+    const model = config.model.trim();
+    const url = `${base}/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(config.apiKey)}`;
+    const image = toInlineImage(opts?.screenshot);
+    const parts: unknown[] = [{ text: buildContextualAIUserPrompt(input, localAudit) }];
+    if (image) parts.push(image);
+    const body = {
+      system_instruction: { parts: [{ text: AI_INSIGHTS_SYSTEM_PROMPT }] },
+      contents: [{ role: 'user', parts }],
+      generationConfig: { temperature: 0.3, maxOutputTokens: 5500, responseMimeType: 'application/json' },
+    };
+    const res = await fetchWithRetry(
+      config,
+      url,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+      },
+      90000,
+      opts?.signal,
+    );
+    const text = await res.text();
+    if (!res.ok) throw classifyHttpError(config, res.status, text);
+    let data: { candidates?: { content?: { parts?: { text?: string }[] } }[] };
+    try {
+      data = JSON.parse(text);
+    } catch {
+      throw new AuditError({
+        providerName: config.name,
+        model: config.model,
+        endpoint: endpointHost(config) || base,
+        reason: 'The provider returned an unreadable response.',
+        solutions: ['Use Test Connection in Settings.', 'Try running AI analysis again.'],
+        retryable: false,
+      });
+    }
+    const reply = data.candidates?.[0]?.content?.parts?.map((p) => p.text ?? '').join('') ?? '';
+    if (!reply.trim()) {
+      throw new AuditError({
+        providerName: config.name,
+        model: config.model,
+        endpoint: endpointHost(config) || base,
+        reason: 'The provider returned an empty response.',
+        solutions: ['Try running AI analysis again.', 'Verify the configured model supports content generation.'],
+        retryable: true,
+      });
+    }
+    return validateAIInsightsResult(extractJson(reply), {
+      providerName: config.name,
+      model: config.model,
+      hadScreenshot: Boolean(opts?.screenshot),
+    });
   }
 
   async listModels(config: AIProviderConfig): Promise<string[]> {
@@ -883,8 +1017,9 @@ export class GeminiNativeAdapter implements AIAdapter {
     page: WebsiteAnalysis['page'],
     explorationHistory?: ExplorationStep[],
     statesVisited?: StateRecord[],
+    aiInsights?: AIInsightsResult,
   ): string {
-    return generateFixPrompt(audit, page, explorationHistory, statesVisited);
+    return generateFixPrompt(audit, page, explorationHistory, statesVisited, aiInsights);
   }
 }
 

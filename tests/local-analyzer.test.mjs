@@ -106,3 +106,90 @@ test('local rules respect requested category filtering', () => {
   assert.ok(audit.issues.every((issue) => issue.category === 'contrast'));
   assert.equal(audit.potentialCleanup.length, 0);
 });
+
+test('local audit computes transparent audit score, distinguishes confirmed vs heuristic issues, and groups repeated systemic signals', () => {
+  const cleanPages = [
+    pageEvidence('https://site.test/clean', {
+      page: {
+        url: 'https://site.test/clean',
+        title: 'Clean page',
+        viewportWidth: 1280,
+        viewportHeight: 720,
+        devicePixelRatio: 1,
+        scrollWidth: 1280,
+        scrollHeight: 900,
+        bodyScrollWidth: 1280,
+        hasHorizontalOverflow: false,
+      },
+      responsive: {
+        hasHorizontalOverflow: false,
+        overflowPx: 0,
+        fixedWidthElements: [],
+        mediaQueryCount: 4,
+        hasViewportMeta: true,
+        smallTapTargets: 0,
+        tinyTextNodes: 0,
+      },
+      performance: {
+        sampledResources: 4,
+        knownTransferBytes: 300_000,
+        resourcesOverOneSecond: 0,
+        resourcesWithoutTransferSize: 0,
+      },
+      clutter: [],
+    }),
+  ];
+  const cleanAudit = local.runLocalAudit(analysisWith(cleanPages));
+  assert.ok(cleanAudit.auditScore);
+  assert.equal(cleanAudit.auditScore.overall, 100);
+  assert.equal(cleanAudit.auditScore.grade, 'A');
+  assert.equal(cleanAudit.auditScore.confirmedCount, 0);
+  assert.equal(cleanAudit.auditScore.heuristicCount, 0);
+
+  const richPages = [
+    pageEvidence('https://site.test/app', {
+      layoutSignals: [
+        { kind: 'overflow-x', selector: 'document', detail: 'Page scrolls horizontally by ~64px at 390px viewport.', metric: '64px' },
+        { kind: 'fixed-sticky-conflict', selector: 'header.top-bar', detail: 'Fixed header covers 28% of viewport height and overlaps interactive controls.', metric: '28%' },
+        { kind: 'keyboard-inaccessible', selector: 'div.card-cta', detail: 'Clickable non-interactive element lacks tabindex and role.' },
+        { kind: 'suspicious-aria', selector: 'input#email', detail: 'aria-describedby references missing element id "email-hint".' },
+        { kind: 'blocking-script', selector: 'head', detail: '3 external scripts in <head> lack async, defer, or type="module".', metric: '3' },
+        { kind: 'missing-lazy-load', selector: 'img.gallery-1', detail: 'Below-the-fold image lacks loading="lazy".' },
+        { kind: 'missing-lazy-load', selector: 'img.gallery-2', detail: 'Below-the-fold image lacks loading="lazy".' },
+        { kind: 'missing-lazy-load', selector: 'img.gallery-3', detail: 'Below-the-fold image lacks loading="lazy".' },
+        { kind: 'inconsistent-buttons', selector: '.toolbar', detail: 'Buttons in container vary in height from 28px to 46px.', metric: '18px' },
+        { kind: 'poor-readability', selector: 'article > p', detail: 'Body paragraph line-height is 1.08 with 1050px measure.' },
+      ],
+      telemetry: {
+        domNodeCount: 2200,
+        maxDomDepth: 28,
+        blockingHeadScripts: 3,
+        imagesCount: 8,
+        imagesMissingDimensions: 4,
+        imagesMissingLazyLoad: 3,
+        oversizedImagesCount: 2,
+        expensiveEffectsCount: 12,
+        unreadableStylesheets: 0,
+        responsiveMediaRules: 2,
+        whitespaceAnomalies: 0,
+      },
+    }),
+  ];
+
+  const audit = local.runLocalAudit(analysisWith(richPages));
+  assert.ok(audit.auditScore);
+  assert.ok(audit.auditScore.overall < 90);
+  assert.ok(audit.auditScore.confirmedCount >= 3);
+  assert.ok(audit.auditScore.heuristicCount >= 2);
+  assert.ok(audit.auditScore.deductions.length > 0);
+  assert.ok(audit.issues.every((issue) => issue.source === 'local-engine'));
+  assert.ok(audit.issues.every((issue) => issue.certainty === 'confirmed' || issue.certainty === 'heuristic'));
+  assert.ok(audit.issues.every((issue) => typeof issue.impactScore === 'number' && issue.impactScore > 0));
+  // Combined lazy-load findings rather than 3 duplicate cards
+  const lazyIssues = audit.issues.filter((issue) => /lazy/i.test(issue.title));
+  assert.equal(lazyIssues.length, 1);
+  // Prioritized descending by impactScore
+  for (let i = 1; i < audit.issues.length; i += 1) {
+    assert.ok((audit.issues[i - 1].impactScore ?? 0) >= (audit.issues[i].impactScore ?? 0));
+  }
+});

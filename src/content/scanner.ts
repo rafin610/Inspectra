@@ -16,13 +16,13 @@ const MSG_ISSUE_MARKER_CLICK = 'INSPECTRA_ISSUE_MARKER_CLICK';
 const MSG_EXECUTE_BROWSER_ACTION = 'INSPECTRA_EXECUTE_BROWSER_ACTION';
 const MSG_GET_PAGE_OBSERVATION = 'INSPECTRA_GET_PAGE_OBSERVATION';
 const MSG_RESOLVE_TARGET = 'INSPECTRA_RESOLVE_TARGET';
-import type { ActionTarget, BrowserAction, PageInfo, PerformanceSummary, ScanResponse, WebsiteAnalysis } from '../shared/types';
+import type { ActionTarget, BrowserAction, LayoutSignal, PageInfo, PerformanceSummary, ScanResponse, WebsiteAnalysis } from '../shared/types';
 import { sanitizeReportedUrl } from '../crawl/url-utils';
 import { executeBrowserAction, getCompactPageObservation, resolveTarget } from './browser-executor';
-import { collectElements, detectFramework } from './dom-scanner';
+import { collectDomMetrics, collectElements, detectFramework } from './dom-scanner';
 import { resetSelectorCache } from './element-scanner';
 import { analyzeLayout } from './layout-scanner';
-import { analyzeResponsive } from './responsive-scanner';
+import { analyzeResponsive, analyzeResponsiveSignals } from './responsive-scanner';
 import {
   analyzeVisibilitySignals,
   detectClutter,
@@ -165,6 +165,25 @@ function collectPerformanceSummary(): PerformanceSummary {
 
 let scanInProgress = false;
 
+function balanceSignals(lists: LayoutSignal[][], maxPerKind = 8, maxTotal = 160): LayoutSignal[] {
+  const out: LayoutSignal[] = [];
+  const seen = new Set<string>();
+  const kindCounts = new Map<string, number>();
+  for (const list of lists) {
+    for (const signal of list) {
+      const key = `${signal.kind}|${signal.selector}`;
+      if (seen.has(key)) continue;
+      const count = kindCounts.get(signal.kind) ?? 0;
+      if (count >= maxPerKind) continue;
+      seen.add(key);
+      kindCounts.set(signal.kind, count + 1);
+      out.push(signal);
+      if (out.length >= maxTotal) return out;
+    }
+  }
+  return out;
+}
+
 async function runScan(): Promise<WebsiteAnalysis> {
   if (scanInProgress) throw new Error('A scan is already running on this page.');
   scanInProgress = true;
@@ -173,20 +192,38 @@ async function runScan(): Promise<WebsiteAnalysis> {
     // Selector cache is invalidated by DOM changes between scans.
     resetSelectorCache();
     const elements = collectElements();
-    const layoutA = analyzeLayout(elements);
-    const responsive = analyzeResponsive(elements);
-    const visibility = analyzeVisibilitySignals(elements);
+    const domMetrics = collectDomMetrics();
+    const layoutResult = analyzeLayout(elements);
+    const responsiveFull = analyzeResponsive(elements);
+    const responsiveSignals = analyzeResponsiveSignals(elements, responsiveFull);
+    const visibilityResult = analyzeVisibilitySignals(elements, domMetrics);
+
+    const { unreadableStylesheets, responsiveMediaRules, ...responsive } = responsiveFull;
+
     return {
       page: collectPageInfo(),
       elementCount: elements.length,
       elements,
-      layoutSignals: [...layoutA, ...visibility].slice(0, 120),
+      layoutSignals: balanceSignals([layoutResult.signals, responsiveSignals, visibilityResult.signals]),
       responsive,
       typography: summarizeTypography(elements),
       visual: summarizeVisuals(elements),
       clutter: detectClutter(elements),
       collectedAt: new Date().toISOString(),
       performance: collectPerformanceSummary(),
+      telemetry: {
+        domNodeCount: domMetrics.domNodeCount,
+        maxDomDepth: domMetrics.maxDomDepth,
+        blockingHeadScripts: domMetrics.blockingHeadScripts,
+        imagesCount: visibilityResult.metrics.imagesCount,
+        imagesMissingDimensions: visibilityResult.metrics.imagesMissingDimensions,
+        imagesMissingLazyLoad: visibilityResult.metrics.imagesMissingLazyLoad,
+        oversizedImagesCount: visibilityResult.metrics.oversizedImagesCount,
+        expensiveEffectsCount: visibilityResult.metrics.expensiveEffectsCount,
+        unreadableStylesheets,
+        responsiveMediaRules,
+        whitespaceAnomalies: layoutResult.whitespaceAnomalies,
+      },
     };
   } finally {
     scanInProgress = false;

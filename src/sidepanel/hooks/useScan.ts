@@ -1,12 +1,13 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { AgentCore, type AgentProgress } from '../../agent/agent-core';
 import { AuditError, CancelledError, ConfigError, getAdapter } from '../../ai/adapters';
-import { runAudit } from '../../ai/analyzer';
+import { runContextualAIAnalysis } from '../../ai/analyzer';
 import { LOCAL_AUDIT_MODEL, LOCAL_AUDIT_PROVIDER, runLocalAudit } from '../../ai/local-analyzer';
+import { generateFixPrompt } from '../../ai/prompt-generator';
 import { captureScreenshot } from '../../content/screenshot-manager';
 import { isAllowedCrawlUrl, normalizeCrawlUrl, sanitizeReportedUrl } from '../../crawl/url-utils';
 import { getActiveProvider, loadAIStore, scanBlockers, setActiveProvider } from '../../settings/storage';
-import { redactSecrets } from '../../shared/redaction';
+import { AI_STORE_KEY } from '../../shared/constants';
 import {
   MSG_CLEAR_ISSUE_MARKERS,
   MSG_FOCUS_ISSUE,
@@ -18,6 +19,7 @@ import {
   isScannableUrl,
 } from '../../shared/messages';
 import type {
+  AIInsightsResult,
   AIProviderConfig,
   AuditIssue,
   AuditMode,
@@ -27,6 +29,7 @@ import type {
   IssueCategory,
   PageEvidence,
   ScanResponse,
+  ScanTelemetry,
   StateRecord,
   WebsiteAnalysis,
 } from '../../shared/types';
@@ -45,6 +48,8 @@ export const STAGE_LABELS: { stage: ScanStage; label: string }[] = [
   { stage: 'analyzing', label: 'Building the audit report' },
 ];
 
+export type AIAnalysisStatus = 'idle' | 'loading' | 'done' | 'error';
+
 export interface ScanOutcome {
   audit: AuditResult;
   fixPrompt: string;
@@ -54,6 +59,8 @@ export interface ScanOutcome {
   hadScreenshot: boolean;
   auditMode: AuditMode;
   fallbackNotice?: string;
+  rawAnalysis?: WebsiteAnalysis;
+  aiInsights?: AIInsightsResult;
   statesVisited?: StateRecord[];
   timeline?: ExplorationStep[];
   crawlSummary?: CrawlSummary;
@@ -98,85 +105,21 @@ export type AIStatus =
   | { kind: 'incomplete'; blockers: string[]; hasProviders: boolean; all: AIProviderConfig[] }
   | { kind: 'none'; all: AIProviderConfig[] };
 
-const LOCAL_PROVIDER_CONFIG: AIProviderConfig = {
-  id: 'inspectra-local-rules',
-  name: LOCAL_AUDIT_PROVIDER,
-  format: 'openai-compatible',
-  endpoint: '',
-  apiKey: '',
-  model: LOCAL_AUDIT_MODEL,
-};
-
-interface AnalyzedEvidence {
-  audit: AuditResult;
-  providerName: string;
-  model: string;
-  auditMode: AuditMode;
-  hadScreenshot: boolean;
-  fallbackNotice?: string;
-  promptConfig: AIProviderConfig;
-}
-
-function localReason(active: AIProviderConfig | null, blockers: string[]): string {
-  if (!active) {
-    return 'No AI provider is configured. This report was produced locally by deterministic rules; no page evidence left your browser.';
-  }
-  return `The AI provider configuration is incomplete (${blockers[0] ?? 'missing settings'}). This report was produced locally by deterministic rules; no page evidence was sent to the provider.`;
-}
-
-/**
- * Runs the configured AI audit, or falls back to deterministic local rules
- * when no usable provider exists or the provider request fails. The UI always
- * receives an explicit mode and fallback notice so local output is never
- * presented as an AI review.
- */
-async function analyzeEvidence(
-  config: AIProviderConfig | null,
-  analysis: WebsiteAnalysis,
-  options: { screenshot?: string | null; signal?: AbortSignal; reason?: string },
-): Promise<AnalyzedEvidence> {
-  if (config) {
-    try {
-      const audit = await runAudit(config, analysis, {
-        screenshot: options.screenshot,
-        signal: options.signal,
-      });
-      return {
-        audit,
-        providerName: config.name,
-        model: config.model,
-        auditMode: 'ai',
-        hadScreenshot: Boolean(options.screenshot),
-        promptConfig: config,
-      };
-    } catch (error) {
-      if (error instanceof CancelledError) throw error;
-      const rawReason = error instanceof AuditError
-        ? error.details.reason
-        : error instanceof Error
-          ? error.message
-          : 'the provider did not return a usable response';
-      const reason = redactSecrets(rawReason, config.apiKey).slice(0, 260);
-      return {
-        audit: runLocalAudit(analysis),
-        providerName: LOCAL_AUDIT_PROVIDER,
-        model: LOCAL_AUDIT_MODEL,
-        auditMode: 'local',
-        hadScreenshot: false,
-        fallbackNotice: `AI analysis failed (${reason || 'unknown error'}). This report was generated locally by deterministic rules instead.`,
-        promptConfig: LOCAL_PROVIDER_CONFIG,
-      };
-    }
-  }
-
+function aggregateTelemetry(pages: WebsiteAnalysis[]): ScanTelemetry | undefined {
+  const list = pages.map((p) => p.telemetry).filter((t): t is ScanTelemetry => Boolean(t));
+  if (list.length === 0) return undefined;
   return {
-    audit: runLocalAudit(analysis),
-    providerName: LOCAL_AUDIT_PROVIDER,
-    model: LOCAL_AUDIT_MODEL,
-    auditMode: 'local',
-    hadScreenshot: false,
-    fallbackNotice: options.reason ?? localReason(null, []),
-    promptConfig: LOCAL_PROVIDER_CONFIG,
+    domNodeCount: list.reduce((max, t) => Math.max(max, t.domNodeCount), 0),
+    maxDomDepth: list.reduce((max, t) => Math.max(max, t.maxDomDepth), 0),
+    blockingHeadScripts: list.reduce((sum, t) => sum + t.blockingHeadScripts, 0),
+    imagesCount: list.reduce((sum, t) => sum + t.imagesCount, 0),
+    imagesMissingDimensions: list.reduce((sum, t) => sum + t.imagesMissingDimensions, 0),
+    imagesMissingLazyLoad: list.reduce((sum, t) => sum + t.imagesMissingLazyLoad, 0),
+    oversizedImagesCount: list.reduce((sum, t) => sum + t.oversizedImagesCount, 0),
+    expensiveEffectsCount: list.reduce((sum, t) => sum + t.expensiveEffectsCount, 0),
+    unreadableStylesheets: list.reduce((max, t) => Math.max(max, t.unreadableStylesheets), 0),
+    responsiveMediaRules: list.reduce((max, t) => Math.max(max, t.responsiveMediaRules), 0),
+    whitespaceAnomalies: list.reduce((sum, t) => sum + t.whitespaceAnomalies, 0),
   };
 }
 
@@ -336,6 +279,8 @@ export function useScan() {
   const [outcome, setOutcome] = useState<ScanOutcome | null>(null);
   const [error, setError] = useState<ScanError | null>(null);
   const [crawlProgress, setCrawlProgress] = useState<CrawlProgress | null>(null);
+  const [aiAnalysisStatus, setAiAnalysisStatus] = useState<AIAnalysisStatus>('idle');
+  const [aiAnalysisError, setAiAnalysisError] = useState<ScanError | null>(null);
 
   // Autonomous Agent State
   const [agentProgress, setAgentProgress] = useState<AgentProgress | null>(null);
@@ -349,14 +294,19 @@ export function useScan() {
   const quickGlowTabRef = useRef<number | null>(null);
   const retryRef = useRef<() => void>(() => undefined);
   const busyRef = useRef(false);
+  const aiBusyRef = useRef(false);
   const runIdRef = useRef(0);
   const abortRef = useRef<AbortController | null>(null);
+  const aiAbortRef = useRef<AbortController | null>(null);
 
   useEffect(() => () => {
     runIdRef.current += 1;
     busyRef.current = false;
+    aiBusyRef.current = false;
     abortRef.current?.abort();
     abortRef.current = null;
+    aiAbortRef.current?.abort();
+    aiAbortRef.current = null;
     stopCrawlRef.current = true;
     resumeCrawlRef.current?.();
     agentRef.current?.stop();
@@ -454,6 +404,20 @@ export function useScan() {
       /* ignore */
     }
   }, []);
+
+  useEffect(() => {
+    if (!chrome?.storage?.onChanged) return;
+    const listener = (
+      changes: Record<string, chrome.storage.StorageChange>,
+      areaName: string,
+    ) => {
+      if (areaName === 'local' && changes[AI_STORE_KEY]) {
+        void refreshTab();
+      }
+    };
+    chrome.storage.onChanged.addListener(listener);
+    return () => chrome.storage.onChanged.removeListener(listener);
+  }, [refreshTab]);
 
   const switchActive = useCallback(
     async (id: string) => {
@@ -571,19 +535,24 @@ export function useScan() {
   }, []);
 
   /**
-   * Fast Single-Viewport Snapshot Scan (Preserved original feature).
+   * Fast Single-Viewport Standard Scan (Always local — never contacts external AI automatically).
    */
   const runQuickScan = useCallback(async () => {
     if (busyRef.current) return;
     const runId = ++runIdRef.current;
     const controller = new AbortController();
     abortRef.current = controller;
+    aiAbortRef.current?.abort();
+    aiAbortRef.current = null;
+    aiBusyRef.current = false;
     busyRef.current = true;
     retryRef.current = () => { void runQuickScan(); };
     setError(null);
     setOutcome(null);
     setAgentProgress(null);
     setCrawlProgress(null);
+    setAiAnalysisStatus('idle');
+    setAiAnalysisError(null);
     await clearIssueMarkers();
 
     let tabId: number | null = null;
@@ -602,12 +571,6 @@ export function useScan() {
         return;
       }
 
-      const store = await loadAIStore();
-      const active = getActiveProvider(store);
-      const blockers = scanBlockers(active);
-      const config = active && blockers.length === 0 ? active : null;
-      const unavailableReason = active ? localReason(active, blockers) : localReason(null, blockers);
-
       markerTabRef.current = tabId;
       quickGlowTabRef.current = tabId;
       setStage('scanning');
@@ -620,35 +583,18 @@ export function useScan() {
       const analysis = res.analysis;
       setStage('analyzing');
 
-      let screenshot: string | null = null;
-      if (config && store.includeScreenshot) {
-        try {
-          screenshot = await captureScreenshot(tabId);
-        } catch {
-          screenshot = null;
-        }
-      }
-
-      const analyzed = await analyzeEvidence(config, analysis, {
-        screenshot,
-        signal: controller.signal,
-        reason: unavailableReason,
-      });
+      const audit = runLocalAudit(analysis);
       if (runId !== runIdRef.current) return;
 
       setOutcome({
-        audit: analyzed.audit,
-        fixPrompt: getAdapter(analyzed.promptConfig.format).buildFixPrompt(
-          analyzed.promptConfig,
-          analyzed.audit,
-          analysis.page,
-        ),
+        audit,
+        fixPrompt: generateFixPrompt(audit, analysis.page),
         page: analysis.page,
-        providerName: analyzed.providerName,
-        model: analyzed.model,
-        hadScreenshot: analyzed.hadScreenshot,
-        auditMode: analyzed.auditMode,
-        fallbackNotice: analyzed.fallbackNotice,
+        providerName: LOCAL_AUDIT_PROVIDER,
+        model: LOCAL_AUDIT_MODEL,
+        hadScreenshot: false,
+        auditMode: 'local',
+        rawAnalysis: analysis,
       });
       setStage('done');
     } catch (e) {
@@ -672,12 +618,17 @@ export function useScan() {
     const runId = ++runIdRef.current;
     const controller = new AbortController();
     abortRef.current = controller;
+    aiAbortRef.current?.abort();
+    aiAbortRef.current = null;
+    aiBusyRef.current = false;
     busyRef.current = true;
     retryRef.current = () => { void startSiteScan(options); };
     setError(null);
     setOutcome(null);
     setAgentProgress(null);
     setCrawlProgress(null);
+    setAiAnalysisStatus('idle');
+    setAiAnalysisError(null);
     stopCrawlRef.current = false;
     pausedCrawlRef.current = false;
     resumeCrawlRef.current = null;
@@ -709,11 +660,6 @@ export function useScan() {
         return;
       }
 
-      const store = await loadAIStore();
-      const active = getActiveProvider(store);
-      const blockers = scanBlockers(active);
-      const config = active && blockers.length === 0 ? active : null;
-      const unavailableReason = active ? localReason(active, blockers) : localReason(null, blockers);
       const maxPages = Math.max(1, Math.min(10, Math.floor(options.maxPages) || 5));
       const maxDepth = Math.max(0, Math.min(5, Math.floor(options.maxDepth) || 0));
       const includePatterns = options.includePatterns ?? [];
@@ -838,10 +784,11 @@ export function useScan() {
       const crawledPages: PageEvidence[] = scanned.map((analysis) => ({
         page: analysis.page,
         elements: analysis.elements.slice(0, 60),
-        layoutSignals: analysis.layoutSignals.slice(0, 32),
+        layoutSignals: analysis.layoutSignals.slice(0, 80),
         responsive: analysis.responsive,
         performance: analysis.performance,
         clutter: analysis.clutter,
+        telemetry: analysis.telemetry,
       }));
       const crawlSummary: CrawlSummary = {
         mode: options.mode,
@@ -863,6 +810,7 @@ export function useScan() {
         crawledPages,
         crawlSummary,
         auditCategories: auditCategories.length ? auditCategories : undefined,
+        telemetry: aggregateTelemetry(scanned),
       };
       if (scannedUrlSet.size > 0) {
         const activeUrlKey = activeTabId !== null
@@ -873,26 +821,19 @@ export function useScan() {
       }
 
       setStage('analyzing');
-      const analyzed = await analyzeEvidence(config, aggregate, {
-        signal: controller.signal,
-        reason: unavailableReason,
-      });
+      const localAudit = runLocalAudit(aggregate);
       if (runId !== runIdRef.current) return;
 
-      const audit = consolidateIssues(analyzed.audit, crawlSummary.scannedUrls);
+      const audit = consolidateIssues(localAudit, crawlSummary.scannedUrls);
       setOutcome({
         audit,
-        fixPrompt: getAdapter(analyzed.promptConfig.format).buildFixPrompt(
-          analyzed.promptConfig,
-          audit,
-          first.page,
-        ),
+        fixPrompt: generateFixPrompt(audit, first.page),
         page: first.page,
-        providerName: analyzed.providerName,
-        model: analyzed.model,
+        providerName: LOCAL_AUDIT_PROVIDER,
+        model: LOCAL_AUDIT_MODEL,
         hadScreenshot: false,
-        auditMode: analyzed.auditMode,
-        fallbackNotice: analyzed.fallbackNotice,
+        auditMode: 'local',
+        rawAnalysis: aggregate,
         crawlSummary,
       });
       setStage('done');
@@ -943,11 +884,91 @@ export function useScan() {
     }
   }, [resumeSiteScan]);
 
+  const runAIAnalysis = useCallback(async () => {
+    if (aiBusyRef.current || !outcome?.rawAnalysis) return;
+    const scanRunId = runIdRef.current;
+    const rawAnalysis = outcome.rawAnalysis;
+    const localAudit = outcome.audit;
+    const controller = new AbortController();
+    aiAbortRef.current?.abort();
+    aiAbortRef.current = controller;
+    aiBusyRef.current = true;
+    setAiAnalysisStatus('loading');
+    setAiAnalysisError(null);
+
+    try {
+      const store = await loadAIStore();
+      const active = getActiveProvider(store);
+      const blockers = scanBlockers(active);
+      const adapterGaps = active ? getAdapter(active.format).validate(active) : [];
+      const gaps = blockers.length > 0 ? blockers : adapterGaps.filter((g) => !g.startsWith('Provider name'));
+      if (!active || gaps.length > 0) {
+        throw new ConfigError(active ? gaps : ['No AI provider is configured.']);
+      }
+
+      let screenshot: string | null = null;
+      if (store.includeScreenshot && !outcome.crawlSummary) {
+        try {
+          const [tab] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
+          const currentUrl = sanitizeReportedUrl(tab?.url ?? '');
+          if (tab?.id !== undefined && currentUrl && currentUrl === outcome.page.url) {
+            screenshot = await captureScreenshot(tab.id);
+          }
+        } catch {
+          screenshot = null;
+        }
+      }
+
+      const aiInsights = await runContextualAIAnalysis(active, rawAnalysis, localAudit, {
+        screenshot,
+        signal: controller.signal,
+      });
+      if (scanRunId !== runIdRef.current) return;
+
+      const updatedPrompt = getAdapter(active.format).buildFixPrompt(
+        active,
+        localAudit,
+        outcome.page,
+        outcome.timeline,
+        outcome.statesVisited,
+        aiInsights,
+      );
+
+      setOutcome((prev) =>
+        prev
+          ? {
+              ...prev,
+              aiInsights,
+              fixPrompt: updatedPrompt,
+            }
+          : prev,
+      );
+      setAiAnalysisStatus('done');
+    } catch (e) {
+      if (scanRunId !== runIdRef.current || e instanceof CancelledError) return;
+      setAiAnalysisStatus('error');
+      setAiAnalysisError(toScanError(e, aiStatus.kind !== 'none'));
+    } finally {
+      if (aiAbortRef.current === controller) aiAbortRef.current = null;
+      aiBusyRef.current = false;
+    }
+  }, [aiStatus.kind, outcome]);
+
+  const cancelAIAnalysis = useCallback(() => {
+    aiAbortRef.current?.abort();
+    aiAbortRef.current = null;
+    aiBusyRef.current = false;
+    setAiAnalysisStatus((prev) => (prev === 'loading' ? 'idle' : prev));
+  }, []);
+
   const reset = useCallback(() => {
     runIdRef.current += 1;
     busyRef.current = false;
+    aiBusyRef.current = false;
     abortRef.current?.abort();
     abortRef.current = null;
+    aiAbortRef.current?.abort();
+    aiAbortRef.current = null;
     agentRef.current?.stop();
     agentRef.current = null;
     stopCrawlRef.current = true;
@@ -963,6 +984,8 @@ export function useScan() {
     setStage('idle');
     setAgentProgress(null);
     setCrawlProgress(null);
+    setAiAnalysisStatus('idle');
+    setAiAnalysisError(null);
     setError(null);
     setOutcome(null);
   }, [clearIssueMarkers, resumeSiteScan]);
@@ -975,6 +998,8 @@ export function useScan() {
     pageUrl,
     scannable,
     aiStatus,
+    aiAnalysisStatus,
+    aiAnalysisError,
     outcome,
     error,
     agentProgress,
@@ -988,6 +1013,8 @@ export function useScan() {
     pauseSiteScan,
     resumeSiteScan,
     stopSiteScan,
+    runAIAnalysis,
+    cancelAIAnalysis,
     retryLastScan,
     reset,
     refreshTab,

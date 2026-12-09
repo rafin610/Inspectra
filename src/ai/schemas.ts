@@ -4,11 +4,15 @@
 // consistent regardless of which provider produced the reply.
 
 import type {
+  AIInsightRecommendation,
+  AIInsightsResult,
   AuditIssue,
   AuditResult,
   CleanupSuggestion,
   IssueCategory,
+  IssueCertainty,
   IssueSeverity,
+  IssueSource,
 } from '../shared/types';
 
 export const ISSUE_CATEGORIES: IssueCategory[] = [
@@ -127,6 +131,16 @@ export function normalizeIssue(raw: unknown, idx = 0): AuditIssue | null {
   );
   const suggestedFix = cleanStr(r.suggestedFix || r.recommendedFix, recommendedFix);
   const selector = cleanStr(r.selector, '', 300) || undefined;
+  const certainty: IssueCertainty | undefined =
+    r.certainty === 'confirmed' || r.certainty === 'heuristic' || r.certainty === 'ai-inferred'
+      ? r.certainty
+      : undefined;
+  const source: IssueSource | undefined =
+    r.source === 'local-engine' || r.source === 'ai-provider' ? r.source : undefined;
+  const impactScore =
+    typeof r.impactScore === 'number' && Number.isFinite(r.impactScore)
+      ? Math.max(0, Math.min(100, Math.round(r.impactScore)))
+      : undefined;
 
   return {
     id: cleanStr(r.id, `UI-${String(idx + 1).padStart(3, '0')}`, 40),
@@ -134,6 +148,9 @@ export function normalizeIssue(raw: unknown, idx = 0): AuditIssue | null {
     category: normalizeCategory(r.category),
     severity: normalizeSeverity(r.severity),
     confidence,
+    ...(certainty ? { certainty } : {}),
+    ...(source ? { source } : {}),
+    ...(impactScore !== undefined ? { impactScore } : {}),
     element: cleanStr(r.element, selector || 'page', 300),
     selector,
     viewport: cleanStr(r.viewport, '', 40) || undefined,
@@ -212,6 +229,12 @@ export function dedupeIssues(issues: AuditIssue[]): AuditIssue[] {
     existing.rootCause ??= issue.rootCause;
     existing.stateId ??= issue.stateId;
     existing.triggeredBy ??= issue.triggeredBy;
+    existing.source ??= issue.source;
+    if (issue.certainty === 'confirmed') existing.certainty = 'confirmed';
+    else existing.certainty ??= issue.certainty;
+    if ((issue.impactScore ?? 0) > (existing.impactScore ?? 0)) {
+      existing.impactScore = issue.impactScore;
+    }
     if (!existing.selector && issue.selector) {
       existing.selector = issue.selector;
       existing.element = issue.element;
@@ -223,7 +246,11 @@ export function dedupeIssues(issues: AuditIssue[]): AuditIssue[] {
   }
 
   return [...grouped.values()]
-    .sort((a, b) => SEVERITY_RANK[a.severity] - SEVERITY_RANK[b.severity])
+    .sort((a, b) => {
+      const impactDiff = (b.impactScore ?? 0) - (a.impactScore ?? 0);
+      if (impactDiff !== 0) return impactDiff;
+      return SEVERITY_RANK[a.severity] - SEVERITY_RANK[b.severity];
+    })
     .slice(0, MAX_ISSUES)
     .map((issue, index) => ({ ...issue, id: `UI-${String(index + 1).padStart(3, '0')}` }));
 }
@@ -285,4 +312,99 @@ export function extractJson(text: string): unknown {
     }
   }
   throw new Error('Could not parse structured JSON from the AI response.');
+}
+
+function normalizePriority(value: unknown): AIInsightRecommendation['priority'] {
+  if (typeof value !== 'string') return 'medium';
+  const k = value.toLowerCase().trim();
+  if (k === 'critical' || k === 'high' || k === 'medium' || k === 'low') return k;
+  return 'medium';
+}
+
+function cleanStringArray(value: unknown, maxItems = 12, maxLen = 500): string[] {
+  if (!Array.isArray(value)) return [];
+  return value
+    .filter((item): item is string => typeof item === 'string')
+    .map((item) => item.trim().slice(0, maxLen))
+    .filter(Boolean)
+    .slice(0, maxItems);
+}
+
+export function validateAIInsightsResult(
+  raw: unknown,
+  meta: { providerName: string; model: string; hadScreenshot: boolean },
+): AIInsightsResult {
+  if (typeof raw !== 'object' || raw === null) {
+    throw new Error('AI returned an empty or non-JSON insights response.');
+  }
+  const r = raw as Record<string, unknown>;
+
+  const rootCauseThemes = Array.isArray(r.rootCauseThemes)
+    ? r.rootCauseThemes
+        .filter((item): item is Record<string, unknown> => typeof item === 'object' && item !== null)
+        .map((item) => ({
+          theme: cleanStr(item.theme, 'Related frontend pattern', 140),
+          relatedIssueIds: cleanStringArray(item.relatedIssueIds, 15, 40),
+          explanation: cleanStr(item.explanation, '', 600),
+        }))
+        .filter((item) => item.explanation.length > 0)
+        .slice(0, 8)
+    : [];
+
+  const prioritizedRecommendations: AIInsightRecommendation[] = Array.isArray(r.prioritizedRecommendations)
+    ? r.prioritizedRecommendations
+        .filter((item): item is Record<string, unknown> => typeof item === 'object' && item !== null)
+        .map((item) => {
+          const title = cleanStr(item.title, '', 160);
+          const explanation = cleanStr(item.explanation, '', 700);
+          const implementationApproach = cleanStr(item.implementationApproach, '', 700);
+          if (!title || (!explanation && !implementationApproach)) return null;
+          const selector = cleanStr(item.selector, '', 300) || undefined;
+          const affectedElement = cleanStr(item.affectedElement, selector || '', 300) || undefined;
+          const relatedIssueIds = cleanStringArray(item.relatedIssueIds, 15, 40);
+          return {
+            title,
+            priority: normalizePriority(item.priority),
+            ...(relatedIssueIds.length ? { relatedIssueIds } : {}),
+            explanation: explanation || implementationApproach,
+            implementationApproach: implementationApproach || explanation,
+            ...(affectedElement ? { affectedElement } : {}),
+            ...(selector ? { selector } : {}),
+          } satisfies AIInsightRecommendation;
+        })
+        .filter((item): item is AIInsightRecommendation => item !== null)
+        .slice(0, 12)
+    : [];
+
+  const contextualIssues = Array.isArray(r.contextualIssues)
+    ? r.contextualIssues
+        .map((item, index) => normalizeIssue(item, index))
+        .filter((item): item is AuditIssue => item !== null)
+        .map((item, index) => ({
+          ...item,
+          id: `AI-${String(index + 1).padStart(3, '0')}`,
+          certainty: 'ai-inferred' as const,
+          source: 'ai-provider' as const,
+        }))
+        .slice(0, 12)
+    : [];
+
+  const qualitySummary = cleanStr(
+    r.qualitySummary,
+    'Contextual AI analysis completed using the collected scan evidence.',
+    1000,
+  );
+
+  return {
+    generatedAt: new Date().toISOString(),
+    providerName: meta.providerName,
+    model: meta.model,
+    hadScreenshot: meta.hadScreenshot,
+    qualitySummary,
+    rootCauseThemes,
+    complexLayoutInsights: cleanStringArray(r.complexLayoutInsights, 10, 600),
+    prioritizedRecommendations,
+    contextualIssues,
+    overallAssessment: cleanStr(r.overallAssessment, qualitySummary, 1200),
+  };
 }

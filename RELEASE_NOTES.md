@@ -1,4 +1,11 @@
-# Inspectra 2.0.1
+# Inspectra 2.1.0
+
+- Strengthened local frontend analysis engine with expanded layout, responsive design, accessibility, UI/UX heuristic, and observable DOM/resource performance checks.
+- Quick, Deep, and Custom scans now complete Standard Analysis 100% locally without requiring an API key or making automatic external AI calls.
+- Added transparent 0–100 Audit Score (with A–F grade, 5 category sub-scores, Confirmed vs. Heuristic classification, systemic issue grouping, and impact prioritization).
+- Added optional, user-triggered AI-Powered Analysis (`Run AI Analysis`) providing Contextual Quality Summaries, Root-Cause Themes, Layout & Responsive Context, and AI-Prioritized Recommended Fixes using your configured BYOK provider.
+- Preserved Safe Interaction Audit as an optional AI-driven exploration workflow.
+- Redesigned Light & Dark Chrome Extension UI across popup, sidepanel/overlay, results dashboard, issue cards, prompt viewer, and provider settings.
 
 - Added Quick, Deep, and Custom scan modes.
 - Added same-origin rendered-link crawling with URL normalization, duplicate

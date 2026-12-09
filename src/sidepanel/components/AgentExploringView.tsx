@@ -1,4 +1,5 @@
 import type { AgentProgress } from '../../agent/agent-core';
+import { IconAlertTriangle, IconCheck, IconPause, IconPlay, IconStop } from './Icons';
 
 export default function AgentExploringView({
   progress,
@@ -21,45 +22,53 @@ export default function AgentExploringView({
 
   return (
     <div className="flex flex-col gap-3">
-      {/* Header card */}
+      {/* Status & Controls Card */}
       <div className="in-card rounded-2xl p-4">
-        <div className="flex items-center justify-between">
+        <div className="flex items-center justify-between gap-2">
           <div className="flex items-center gap-2">
             <span
-              className={`flex h-2.5 w-2.5 rounded-full ${
-                isPaused
-                  ? 'bg-amber-400'
-                  : isSynthesizing
-                    ? 'animate-bounce bg-violet-400'
-                    : 'animate-pulse bg-emerald-400'
+              className={`h-2 w-2 rounded-full ${
+                isPaused ? '' : isSynthesizing ? 'animate-bounce' : 'animate-pulse'
               }`}
+              style={{
+                background: isPaused
+                  ? 'var(--in-warn)'
+                  : isSynthesizing
+                    ? 'var(--in-violet)'
+                    : 'var(--in-ok)',
+                boxShadow: isPaused
+                  ? '0 0 8px var(--in-warn)'
+                  : isSynthesizing
+                    ? '0 0 8px var(--in-violet)'
+                    : '0 0 8px var(--in-ok)',
+              }}
             />
-            <span className="in-title text-xs font-bold uppercase tracking-wider">
-              Inspectra Agent · {isPaused ? 'Paused' : isSynthesizing ? 'Synthesizing Audit' : 'Exploring'}
+            <span className="in-title text-xs font-bold tracking-tight">
+              Safe Interaction Audit · {isPaused ? 'Paused' : isSynthesizing ? 'Synthesizing' : 'Exploring'}
             </span>
           </div>
-          <span className="font-mono text-xs font-semibold text-[var(--in-accent)]">
+          <span className="in-tabular font-mono text-[11px] font-semibold text-[var(--in-accent)]">
             Step {step} / {maxSteps}
           </span>
         </div>
 
-        {/* Progress bar */}
+        {/* Progress track */}
         <div className="in-well mt-2.5 h-1.5 w-full overflow-hidden rounded-full">
           <div
-            className="h-full rounded-full transition-all duration-300"
-            style={{ width: `${percent}%`, background: 'var(--in-accent)' }}
+            className="in-progress-fill h-full rounded-full transition-all duration-300"
+            style={{ width: `${Math.max(4, percent)}%` }}
           />
         </div>
 
         {/* Current State & Action */}
         <div className="in-well mt-3 rounded-xl p-3">
-          <p className="in-caption text-[10px] font-bold uppercase tracking-wide">Current State</p>
-          <p className="in-title truncate text-xs font-semibold">
+          <p className="in-label">Current State</p>
+          <p className="in-title mt-0.5 truncate text-xs font-semibold">
             {progress?.currentStateTitle || 'Initial Page'}
           </p>
 
-          <p className="in-caption mt-2 text-[10px] font-bold uppercase tracking-wide">Current Action</p>
-          <p className="in-body text-xs font-medium">
+          <p className="in-label mt-2">Current Action</p>
+          <p className="in-body mt-0.5 text-xs font-medium leading-snug">
             {progress?.currentActionDescription || 'Analyzing page...'}
           </p>
         </div>
@@ -69,56 +78,59 @@ export default function AgentExploringView({
           {isPaused ? (
             <button
               onClick={onResume}
-              className="in-btn-primary flex-1 px-3 py-2 text-xs"
+              className="in-btn-primary inline-flex flex-1 items-center justify-center gap-1.5 px-3 py-2 text-xs"
             >
-              ▶ Resume
+              <IconPlay className="h-3 w-3" />
+              Resume
             </button>
           ) : (
             <button
               onClick={onPause}
               disabled={isSynthesizing}
-              className="in-btn-ghost flex-1 px-3 py-2 text-xs font-semibold"
+              className="in-btn-ghost inline-flex flex-1 items-center justify-center gap-1.5 px-3 py-2 text-xs font-semibold"
             >
-              ⏸ Pause
+              <IconPause className="h-3 w-3" />
+              Pause
             </button>
           )}
 
           <button
             onClick={onStop}
             disabled={isSynthesizing}
-            className="in-btn-danger-ghost px-3 py-2 text-xs font-semibold"
+            className="in-btn-danger-ghost inline-flex items-center justify-center gap-1.5 px-3.5 py-2 text-xs font-semibold"
           >
-            ⏹ Stop Audit
+            <IconStop className="h-3 w-3" />
+            Stop Audit
           </button>
         </div>
 
-        {/* Live Counters */}
-        <div className="in-body mt-3 flex items-center justify-between border-t in-divider pt-2 text-[11px]">
-          <span>
-            Issues found:{' '}
-            <strong className="text-[var(--in-warn)]">{progress?.issues.length ?? 0}</strong>
-          </span>
-          <span>
-            States inspected:{' '}
-            <strong className="in-title">{progress?.statesInspected.length ?? 1}</strong>
-          </span>
-          <span>
-            Clicks left:{' '}
-            <strong className="in-title">{progress?.clicksRemaining ?? 15}</strong>
-          </span>
+        {/* Segmented Live Counters */}
+        <div className="in-metric-strip mt-3 grid-cols-3 text-center">
+          <div className="in-metric-cell px-2 py-2">
+            <p className="in-caption text-[10px]">Issues found</p>
+            <p className="in-tabular text-xs font-bold text-[var(--in-warn)]">{progress?.issues.length ?? 0}</p>
+          </div>
+          <div className="in-metric-cell px-2 py-2">
+            <p className="in-caption text-[10px]">States</p>
+            <p className="in-title in-tabular text-xs font-bold">{progress?.statesInspected.length ?? 1}</p>
+          </div>
+          <div className="in-metric-cell px-2 py-2">
+            <p className="in-caption text-[10px]">Clicks left</p>
+            <p className="in-title in-tabular text-xs font-bold">{progress?.clicksRemaining ?? 15}</p>
+          </div>
         </div>
       </div>
 
       {/* Live Exploration Timeline */}
       <div className="in-card flex flex-col gap-2 rounded-2xl p-3.5">
         <div className="flex items-center justify-between">
-          <h3 className="in-body text-xs font-bold uppercase tracking-wider">Exploration Timeline</h3>
-          <span className="in-caption text-[11px]">
-            {progress?.timeline.length ?? 0} actions recorded
+          <h3 className="in-label">Exploration Timeline</h3>
+          <span className="in-caption in-tabular text-[11px]">
+            {progress?.timeline.length ?? 0} actions
           </span>
         </div>
 
-        <div className="flex max-h-72 flex-col gap-1.5 overflow-y-auto pr-1">
+        <div className="flex max-h-64 flex-col gap-1.5 overflow-y-auto pr-0.5">
           {(!progress?.timeline || progress.timeline.length === 0) && (
             <p className="in-caption py-4 text-center text-xs">Observing initial page...</p>
           )}
@@ -130,12 +142,12 @@ export default function AgentExploringView({
             return (
               <div
                 key={idx}
-                className={`flex items-start gap-2 rounded-lg p-2 text-xs transition-colors ${
-                  isIssue ? 'in-notice-warn' : 'in-muted-box'
+                className={`flex items-start gap-2 rounded-xl px-2.5 py-2 text-xs ${
+                  isIssue ? 'in-notice-warn' : 'in-well'
                 }`}
               >
                 <span
-                  className={`mt-0.5 shrink-0 rounded px-1.5 py-0.5 text-[9px] font-bold uppercase ${
+                  className={`in-chip mt-0.5 shrink-0 rounded-md px-1.5 py-0.5 font-mono text-[9.5px] font-bold uppercase ${
                     isIssue
                       ? 'text-[var(--in-warn)]'
                       : actionType === 'CLICK'
@@ -144,18 +156,23 @@ export default function AgentExploringView({
                           ? 'text-[var(--in-accent)]'
                           : 'in-caption'
                   }`}
-                  style={{ background: 'var(--in-inset)' }}
                 >
                   {actionType}
                 </span>
 
                 <div className="min-w-0 flex-1">
-                  <p className="in-title truncate font-medium">{stepItem.description}</p>
+                  <p className="in-title truncate text-[12px] font-medium">{stepItem.description}</p>
                   <p className="in-caption font-mono text-[10px]">{stepItem.stateId}</p>
                 </div>
 
-                <span className="in-caption shrink-0">
-                  {stepItem.result?.success ? '✓' : isIssue ? '⚠' : '•'}
+                <span className="in-caption shrink-0 pt-0.5">
+                  {stepItem.result?.success ? (
+                    <IconCheck className="h-3.5 w-3.5 text-[var(--in-ok)]" />
+                  ) : isIssue ? (
+                    <IconAlertTriangle className="h-3.5 w-3.5 text-[var(--in-warn)]" />
+                  ) : (
+                    '•'
+                  )}
                 </span>
               </div>
             );

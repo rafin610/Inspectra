@@ -11,13 +11,13 @@ export const SEVERITY_STYLE: Record<IssueSeverity, string> = {
 };
 
 export const SEVERITY_DOT: Record<IssueSeverity, string> = {
-  critical: 'bg-red-400',
-  major: 'bg-orange-400',
-  important: 'bg-orange-400',
-  minor: 'bg-amber-300',
-  suggestion: 'bg-sky-400',
-  improvement: 'bg-sky-400',
-  'potential-cleanup': 'bg-violet-400',
+  critical: 'in-dot-critical',
+  major: 'in-dot-major',
+  important: 'in-dot-major',
+  minor: 'in-dot-minor',
+  suggestion: 'in-dot-suggestion',
+  improvement: 'in-dot-suggestion',
+  'potential-cleanup': 'in-dot-cleanup',
 };
 
 export function severityLabel(s: IssueSeverity): string {

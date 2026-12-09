@@ -3,6 +3,7 @@ import type { AIAdapterFormat } from './types';
 export const AI_STORE_KEY = 'inspectra.ai.v2';
 /** Previous single-provider settings, read once for migration. */
 export const LEGACY_SETTINGS_KEY = 'inspectra.settings.v1';
+export const THEME_STORAGE_KEY = 'inspectra.theme.v1';
 
 export const MAX_ELEMENTS = 220;
 export const MAX_TEXT_LEN = 160;

@@ -10,7 +10,7 @@ This document contains all verified metadata, descriptions, permissions justific
 | :--- | :--- | :--- |
 | **Extension Name** | `Inspectra: Website UI & Frontend Auditor` | 40 chars (max 75) |
 | **Short Name** | `Inspectra` | 9 chars (max 12) |
-| **Version** | `2.0.1` | Matches manifest.json |
+| **Version** | `2.1.0` | Matches manifest.json |
 | **Primary Category** | `Developer Tools` | CWS standard category |
 | **Secondary Category** | `Workflow & Planning` | Optional secondary |
 | **Supported Language** | `English` | |
@@ -19,40 +19,42 @@ This document contains all verified metadata, descriptions, permissions justific
 
 ## 2. Short Description (Manifest Description)
 
-> AI website UI auditor: find frontend layout, responsive and accessibility issues; get actionable coding prompts.
+> Hybrid website UI auditor: run local layout, responsive & accessibility scans - plus optional AI insights and coding prompts.
 
-*(Length: 112 characters — strictly under Chrome Web Store's 132-character manifest limit).*
+*(Length: 125 characters — strictly under Chrome Web Store's 132-character manifest limit).*
 
 ---
 
 ## 3. Detailed Store Listing Description
 
-```markdown
-Inspectra is an AI website UI auditor and frontend QA assistant for developers. It analyzes rendered DOM and computed-style evidence on the active page or crawls a bounded set of same-origin routes, finding layout, responsive design, visual, and accessibility issues before generating evidence-based findings and coding prompts for your configured AI provider.
+```text
+Inspectra is a local-first website UI auditor and frontend QA assistant built for developers, designers, and QA engineers. Inspect live rendered DOM geometry and computed styles directly inside any webpage—no external API key required—to catch real visual, layout, responsive design, accessibility, UX, and observable frontend performance defects in seconds.
 
-Unlike traditional linters or code analyzers, Inspectra evaluates the actual rendered DOM in real time — detecting overflow, overlapping components, misaligned sibling elements, poor tap targets, and accessibility contrast gaps.
+Unlike static linters that only read source code, Inspectra evaluates what actually rendered on screen: overflow, clipped content, overlapping containers, fixed/sticky header conflicts, missing accessible labels, low contrast text, inconsistent button sizing, and layout-shift risks.
 
-Key Features:
+STANDARD ANALYSIS — 100% LOCAL & API-FREE
 
-🕸️ Bounded same-origin crawl
-Quick Scan inspects the current page. Deep Scan follows same-origin rendered links with a five-page limit and depth two. Custom Scan supports a start URL, limits, and include/exclude patterns. Logout, destructive, payment, and external routes are excluded. A temporary inactive tab is used; the active page is not navigated.
+Run Quick, Deep, or Custom scans completely offline in your browser with zero automatic external requests:
+- Quick Scan: Instant single-page audit at your current browser viewport.
+- Deep Scan: Crawls up to 5 same-origin routes (depth 2) in a temporary background tab without navigating your active page.
+- Custom Scan: Configure start URL, max pages/depth, wildcard include/exclude URL filters, and specific audit categories.
 
-📐 Honest viewport and accessibility evidence
-Responsive findings describe the actual viewport inspected; Inspectra does not claim unmeasured viewport sizes. Automated accessibility findings are advisory and do not certify WCAG conformance.
+Every Standard Analysis produces:
+- Transparent 0-100 Audit Score (Grade A-F) across Layout, Responsive, Accessibility, UX & Visual, and Performance.
+- Confirmed vs. Heuristic findings grouped by systemic pattern, with CSS selectors, measured evidence, impact explanation, and actionable fix guidance.
+- Interactive on-page element markers to highlight and focus findings directly in the inspected page.
 
-🎯 Non-Destructive In-Page Overlay
-Inspectra floats unobtrusively inside your webpage. Minimize it to a compact button while testing, or close it anytime with zero leftover DOM traces.
+OPTIONAL AI-POWERED INSIGHTS (BYOK)
 
-🔒 Direct BYOK provider requests
-Inspectra has no Inspectra-operated backend or analytics. When a user starts AI analysis, structured page evidence is sent directly to the provider configured in Settings. Obvious emails, phone numbers, bearer tokens, and API-key patterns are redacted from text snippets; this cannot guarantee all personal information is removed. Screenshots are off by default for new installs and only included in Quick Scan or autonomous Agent scans when explicitly enabled.
+Connect Google Gemini, OpenAI, OpenRouter, or a custom OpenAI-compatible provider anytime in Settings. AI never runs automatically during standard scans:
+- Run AI Analysis (User-Triggered): Synthesizes local scan evidence into Contextual Quality Summaries, Root-Cause Themes, Layout & Responsive Context, and AI-Prioritized Recommended Fixes.
+- Safe Interaction Audit (AI Agent): An optional autonomous exploration mode that safely tests clicks and scrolls across UI states while strictly blocking form submissions, logins, and destructive routes.
 
-📋 Copy-Ready AI Fix Prompt
-Instantly copy a meticulously structured, implementation-focused prompt that gives your coding assistant the exact context, selectors, root causes, and CSS fix recommendations needed to resolve findings.
+DEVELOPER-READY EXPORTS & PRIVACY
 
-Privacy & Safety:
-- Form values, cookies, browser storage, and auth headers are not collected. Short visible text snippets may include personal content; review the target page and provider privacy terms.
-- Form submissions and destructive actions are strictly blocked during autonomous exploration.
-- Zero analytics, zero tracking, zero remote scripts.
+- Copy-Ready Coding AI Prompt & structured JSON report export separating Standard Scan telemetry, Local Analysis, AI Insights, and Recommended Fixes.
+- Zero Inspectra backend, zero analytics, zero tracking. Form values, cookies, and auth headers are never collected.
+- Honest reporting: responsive checks describe only the measured browser viewport, and automated accessibility/performance indicators are advisory.
 ```
 
 ---

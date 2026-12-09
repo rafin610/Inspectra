@@ -1,23 +1,25 @@
-import type { AuditResult, ExplorationStep, StateRecord, WebsiteAnalysis } from '../shared/types';
+import type { AIInsightsResult, AuditResult, ExplorationStep, StateRecord, WebsiteAnalysis } from '../shared/types';
 
 /**
  * Generates one complete, implementation-ready prompt that a user can paste
  * directly into their coding AI (e.g. Claude, Cursor, ChatGPT, Gemini) to fix
- * the exact frontend issues discovered during the audit (Section 35 & 36).
+ * the exact frontend issues discovered during the audit.
+ * Clearly separates Local Engine findings from optional AI-Powered insights.
  */
 export function generateFixPrompt(
   audit: AuditResult,
   page: WebsiteAnalysis['page'],
   explorationHistory?: ExplorationStep[],
   statesVisited?: StateRecord[],
+  aiInsights?: AIInsightsResult,
 ): string {
   const lines: string[] = [];
 
   lines.push('You are a senior frontend engineer, UI/UX specialist, and accessibility expert.');
   lines.push('');
-  lines.push('I have an existing web application that has undergone a comprehensive autonomous frontend audit using Inspectra.');
+  lines.push('I have an existing web application that has undergone a structured frontend audit using Inspectra.');
   lines.push('');
-  lines.push('Your task is to fix the confirmed frontend defects and responsive issues described below. Do NOT rebuild the website or unrelated components.');
+  lines.push('Your task is to fix the confirmed frontend defects and prioritized improvements described below. Do NOT rebuild the website or unrelated components.');
   lines.push('');
   lines.push('============================================================');
   lines.push('1. PROJECT & AUDIT CONTEXT');
@@ -28,6 +30,14 @@ export function generateFixPrompt(
   if (page.framework) {
     lines.push(`- Detected Framework: ${page.framework} (confidence: ${page.frameworkConfidence ?? 'unknown'})`);
   }
+  if (audit.auditScore) {
+    lines.push(
+      `- Standard Local Audit Score: ${audit.auditScore.overall}/100 (Grade ${audit.auditScore.grade}) ` +
+        `[Layout ${audit.auditScore.categories.layout}, Responsive ${audit.auditScore.categories.responsive}, ` +
+        `Accessibility ${audit.auditScore.categories.accessibility}, UX ${audit.auditScore.categories.ux}, ` +
+        `Performance ${audit.auditScore.categories.performance}]`,
+    );
+  }
   if (statesVisited && statesVisited.length > 0) {
     lines.push(`- UI States Inspected (${statesVisited.length}):`);
     statesVisited.forEach((s) => {
@@ -35,6 +45,9 @@ export function generateFixPrompt(
     });
   } else if (audit.statesInspectedCount) {
     lines.push(`- Distinct UI States Inspected: ${audit.statesInspectedCount}`);
+  }
+  if (explorationHistory && explorationHistory.length > 0) {
+    lines.push(`- Interaction Actions Recorded: ${explorationHistory.length}`);
   }
   lines.push('');
 
@@ -45,16 +58,17 @@ export function generateFixPrompt(
   lines.push('');
 
   lines.push('============================================================');
-  lines.push(`3. DETAILED AUDIT FINDINGS (${audit.issues.length} Issues)`);
+  lines.push(`3. LOCAL ENGINE FINDINGS (${audit.issues.length} Issues)`);
   lines.push('============================================================');
 
   if (audit.issues.length === 0) {
-    lines.push('No meaningful frontend defects were found. No modifications required.');
+    lines.push('No meaningful deterministic defects were found by the local engine.');
   } else {
     audit.issues.forEach((issue, i) => {
       const num = i + 1;
       const title = issue.title || shortTitle(issue.problem);
-      lines.push(`### Issue #${num}: [${issue.severity.toUpperCase()}] ${title}`);
+      const certaintyTag = issue.certainty ? ` | ${issue.certainty.toUpperCase()}` : '';
+      lines.push(`### Issue #${num} (${issue.id}): [${issue.severity.toUpperCase()}${certaintyTag}] ${title}`);
       lines.push(`- Category: ${issue.category}`);
       lines.push(`- Severity: ${issue.severity}`);
       lines.push(`- Confidence: ${Math.round(issue.confidence * 100)}%`);
@@ -62,7 +76,10 @@ export function generateFixPrompt(
       if (issue.triggeredBy) lines.push(`- Triggered By: ${issue.triggeredBy}`);
       if (issue.viewport) lines.push(`- Viewport: ${issue.viewport}`);
       if (issue.affectedUrls?.length) {
-        lines.push(`- Affected routes (${issue.occurrenceCount ?? issue.affectedUrls.length} occurrences): ${issue.affectedUrls.join(', ')}`);
+        const occ = issue.occurrenceCount && issue.occurrenceCount > issue.affectedUrls.length
+          ? ` (${issue.occurrenceCount} occurrences)`
+          : '';
+        lines.push(`- Affected routes (${issue.affectedUrls.length}${occ}): ${issue.affectedUrls.join(', ')}`);
       }
       lines.push(`- Affected Element: ${issue.element}`);
       if (issue.selector) lines.push(`- Verified DOM Selector: \`${issue.selector}\``);
@@ -90,10 +107,65 @@ export function generateFixPrompt(
     });
   }
 
-  if (audit.potentialCleanup.length > 0) {
+  if (aiInsights) {
     lines.push('');
     lines.push('============================================================');
-    lines.push('4. POTENTIAL CLEANUP CANDIDATES');
+    lines.push(`4. AI-POWERED CONTEXTUAL INSIGHTS (${aiInsights.providerName} · ${aiInsights.model})`);
+    lines.push('============================================================');
+    lines.push(`QUALITY SUMMARY: ${aiInsights.qualitySummary}`);
+    lines.push('');
+
+    if (aiInsights.rootCauseThemes.length > 0) {
+      lines.push('ROOT-CAUSE THEMES:');
+      aiInsights.rootCauseThemes.forEach((theme, idx) => {
+        const refs = theme.relatedIssueIds.length ? ` [Related: ${theme.relatedIssueIds.join(', ')}]` : '';
+        lines.push(`${idx + 1}. ${theme.theme}${refs}`);
+        lines.push(`   ${theme.explanation}`);
+      });
+      lines.push('');
+    }
+
+    if (aiInsights.complexLayoutInsights.length > 0) {
+      lines.push('CONTEXTUAL LAYOUT & RESPONSIVE OBSERVATIONS:');
+      aiInsights.complexLayoutInsights.forEach((insight) => {
+        lines.push(`- ${insight}`);
+      });
+      lines.push('');
+    }
+
+    if (aiInsights.prioritizedRecommendations.length > 0) {
+      lines.push('PRIORITIZED IMPLEMENTATION RECOMMENDATIONS:');
+      aiInsights.prioritizedRecommendations.forEach((rec, idx) => {
+        const refs = rec.relatedIssueIds?.length ? ` (Addresses: ${rec.relatedIssueIds.join(', ')})` : '';
+        lines.push(`${idx + 1}. [${rec.priority.toUpperCase()}] ${rec.title}${refs}`);
+        if (rec.selector) lines.push(`   Selector: \`${rec.selector}\``);
+        else if (rec.affectedElement) lines.push(`   Area: ${rec.affectedElement}`);
+        lines.push(`   Why: ${rec.explanation}`);
+        lines.push(`   Implementation: ${rec.implementationApproach}`);
+      });
+      lines.push('');
+    }
+
+    if (aiInsights.contextualIssues.length > 0) {
+      lines.push(`ADDITIONAL AI-INFERRED CONTEXTUAL ISSUES (${aiInsights.contextualIssues.length}):`);
+      aiInsights.contextualIssues.forEach((issue) => {
+        lines.push(`- ${issue.id} [${issue.severity.toUpperCase()} | ${issue.category}] ${issue.title}`);
+        if (issue.selector) lines.push(`  Selector: \`${issue.selector}\``);
+        lines.push(`  Evidence: ${issue.evidence}`);
+        lines.push(`  Fix: ${issue.recommendedFix}`);
+      });
+      lines.push('');
+    }
+
+    lines.push(`AI PRIORITY ROADMAP: ${aiInsights.overallAssessment}`);
+    lines.push('');
+  }
+
+  if (audit.potentialCleanup.length > 0) {
+    const secNum = aiInsights ? 5 : 4;
+    lines.push('');
+    lines.push('============================================================');
+    lines.push(`${secNum}. POTENTIAL CLEANUP CANDIDATES`);
     lines.push('============================================================');
     lines.push('The following elements appear potentially redundant or unneeded. Please verify business requirements before removing.');
     lines.push('');
@@ -105,9 +177,10 @@ export function generateFixPrompt(
     });
   }
 
+  const rulesNum = (aiInsights ? 5 : 4) + (audit.potentialCleanup.length > 0 ? 1 : 0);
   lines.push('');
   lines.push('============================================================');
-  lines.push('5. IMPLEMENTATION RULES (PRESERVE DESIGN & STABILITY)');
+  lines.push(`${rulesNum}. IMPLEMENTATION RULES (PRESERVE DESIGN & STABILITY)`);
   lines.push('============================================================');
   lines.push('- PRESERVE DESIGN IDENTITY: Do not perform an unrequested aesthetic redesign. Keep existing colors, typography, and theme.');
   lines.push('- PRESERVE EXISTING FUNCTIONALITY: Do not break existing user journeys, event handlers, or routes.');
@@ -119,7 +192,7 @@ export function generateFixPrompt(
   lines.push('');
 
   lines.push('============================================================');
-  lines.push('6. ACCEPTANCE CRITERIA & VERIFICATION');
+  lines.push(`${rulesNum + 1}. ACCEPTANCE CRITERIA & VERIFICATION`);
   lines.push('============================================================');
   lines.push('After implementing the fixes, verify:');
   lines.push('1. [ ] Mobile layout at 390px viewport renders without horizontal overflow or clipping.');

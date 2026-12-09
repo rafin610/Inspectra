@@ -1,4 +1,4 @@
-import type { AIProviderConfig, AuditIssue, AuditResult, WebsiteAnalysis } from '../shared/types';
+import type { AIInsightsResult, AIProviderConfig, AuditIssue, AuditResult, WebsiteAnalysis } from '../shared/types';
 import { sanitizeReportedUrl } from '../crawl/url-utils';
 import { ConfigError, getAdapter } from './adapters';
 import { dedupeIssues } from './schemas';
@@ -120,5 +120,93 @@ export function normalizeAuditForEvidence(rawAudit: AuditResult, analysis: Websi
     ...rawAudit,
     issues: dedupeIssues(issues),
     potentialCleanup: cleanup,
+  };
+}
+
+/**
+ * Runs optional contextual AI analysis on top of already-collected scan
+ * evidence and deterministic local-engine findings. Only invoked upon explicit
+ * user action.
+ */
+export async function runContextualAIAnalysis(
+  config: AIProviderConfig,
+  analysis: WebsiteAnalysis,
+  localAudit: AuditResult,
+  opts?: { screenshot?: string | null; signal?: AbortSignal },
+): Promise<AIInsightsResult> {
+  const adapter = getAdapter(config.format);
+  const gaps = adapter.validate(config);
+  if (gaps.length > 0) throw new ConfigError(gaps);
+  const rawInsights = await adapter.analyzeInsights(config, analysis, localAudit, {
+    screenshot: opts?.screenshot,
+    signal: opts?.signal,
+  });
+  return normalizeAIInsightsForEvidence(rawInsights, analysis, localAudit);
+}
+
+/**
+ * Grounds AI-generated contextual insights against selectors, routes, and local
+ * issue IDs that actually exist in the scan payload.
+ */
+export function normalizeAIInsightsForEvidence(
+  rawInsights: AIInsightsResult,
+  analysis: WebsiteAnalysis,
+  localAudit: AuditResult,
+): AIInsightsResult {
+  const { inspectedUrls, urlBySanitized, selectorToUrls, pages } = buildEvidenceIndex(analysis);
+  const observedSelectors = new Set(selectorToUrls.keys());
+  for (const issue of localAudit.issues) {
+    if (issue.selector) observedSelectors.add(issue.selector);
+  }
+  const validIssueIds = new Set(localAudit.issues.map((issue) => issue.id));
+  const requestedCategories = analysis.auditCategories?.length ? new Set(analysis.auditCategories) : null;
+
+  const filterIds = (ids?: string[]) => (ids ?? []).filter((id) => validIssueIds.has(id));
+
+  const rootCauseThemes = rawInsights.rootCauseThemes.map((theme) => ({
+    ...theme,
+    relatedIssueIds: filterIds(theme.relatedIssueIds),
+  }));
+
+  const prioritizedRecommendations = rawInsights.prioritizedRecommendations.map((rec) => {
+    const selector = rec.selector && observedSelectors.has(rec.selector) ? rec.selector : undefined;
+    const relatedIssueIds = filterIds(rec.relatedIssueIds);
+    return {
+      ...rec,
+      selector,
+      relatedIssueIds: relatedIssueIds.length ? relatedIssueIds : undefined,
+    };
+  });
+
+  const contextualIssues = rawInsights.contextualIssues
+    .filter((issue) => !requestedCategories || requestedCategories.has(issue.category))
+    .map((issue, index) => {
+      const selector = issue.selector && observedSelectors.has(issue.selector) ? issue.selector : undefined;
+      const providedUrls = (issue.affectedUrls ?? [])
+        .map((url) => urlBySanitized.get(sanitizeReportedUrl(url)) ?? (inspectedUrls.has(url) ? url : null))
+        .filter((url): url is string => Boolean(url));
+      let affectedUrls = [...new Set(providedUrls)];
+      if (affectedUrls.length === 0 && selector) {
+        affectedUrls = [...(selectorToUrls.get(selector) ?? [])];
+      }
+      if (affectedUrls.length === 0 && pages.length === 1) {
+        affectedUrls = [pages[0].url];
+      }
+      return {
+        ...issue,
+        id: `AI-${String(index + 1).padStart(3, '0')}`,
+        selector,
+        certainty: 'ai-inferred' as const,
+        source: 'ai-provider' as const,
+        affectedUrls: affectedUrls.length ? affectedUrls : undefined,
+        occurrenceCount: Math.max(issue.occurrenceCount ?? 1, affectedUrls.length || 1),
+      } satisfies AuditIssue;
+    });
+
+  return {
+    ...rawInsights,
+    rootCauseThemes,
+    prioritizedRecommendations,
+    contextualIssues,
   };
 }

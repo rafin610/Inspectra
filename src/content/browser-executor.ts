@@ -254,7 +254,7 @@ export function computeStateFingerprint(): string {
  */
 export function getCompactPageObservation(): CompactPageState {
   const elements = collectElements();
-  const layoutSignals = analyzeLayout(elements);
+  const { signals: layoutSignals } = analyzeLayout(elements);
   const responsive = analyzeResponsive(elements);
 
   // Identify open modals / menus

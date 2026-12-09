@@ -53,12 +53,18 @@ export type IssueSeverity =
   | 'improvement'
   | 'potential-cleanup';
 
+export type IssueCertainty = 'confirmed' | 'heuristic' | 'ai-inferred';
+export type IssueSource = 'local-engine' | 'ai-provider';
+
 export interface AuditIssue {
   id: string;
   title: string;
   category: IssueCategory;
   severity: IssueSeverity;
   confidence: number;
+  certainty?: IssueCertainty;
+  source?: IssueSource;
+  impactScore?: number;
 
   problem: string;
   evidence: string;
@@ -85,13 +91,56 @@ export interface CleanupSuggestion {
   recommendation: string;
 }
 
+export interface AuditScoreBreakdown {
+  overall: number;
+  grade: 'A' | 'B' | 'C' | 'D' | 'F';
+  categories: {
+    layout: number;
+    responsive: number;
+    accessibility: number;
+    ux: number;
+    performance: number;
+  };
+  confirmedCount: number;
+  heuristicCount: number;
+  deductions: Array<{ label: string; points: number; count: number }>;
+}
+
 export interface AuditResult {
   summary: string;
   issues: AuditIssue[];
   potentialCleanup: CleanupSuggestion[];
   overallAssessment: string;
+  auditScore?: AuditScoreBreakdown;
   statesInspectedCount?: number;
   interactionsTestedCount?: number;
+}
+
+export interface AIInsightRecommendation {
+  title: string;
+  priority: 'critical' | 'high' | 'medium' | 'low';
+  relatedIssueIds?: string[];
+  explanation: string;
+  implementationApproach: string;
+  affectedElement?: string;
+  selector?: string;
+}
+
+export interface AIInsightsResult {
+  generatedAt: string;
+  providerName: string;
+  model: string;
+  hadScreenshot: boolean;
+  qualitySummary: string;
+  rootCauseThemes: Array<{
+    theme: string;
+    relatedIssueIds: string[];
+    explanation: string;
+  }>;
+  complexLayoutInsights: string[];
+  prioritizedRecommendations: AIInsightRecommendation[];
+  contextualIssues: AuditIssue[];
+  overallAssessment: string;
 }
 
 // ── Scan payload (content script → UI) ─────────────────────────────────────
@@ -121,7 +170,17 @@ export interface ScannedElement {
   visible: boolean;
   text?: string;
   styles: Record<string, string>;
-  overflow: { x: string; y: string; clipped: boolean };
+  overflow: {
+    x: string;
+    y: string;
+    clipped: boolean;
+    clippedX?: boolean;
+    clippedY?: boolean;
+    scrollWidth?: number;
+    clientWidth?: number;
+    scrollHeight?: number;
+    clientHeight?: number;
+  };
   parentSelector?: string;
   isInteractive: boolean;
   /** True when an ancestor clips horizontal overflow, so the element cannot
@@ -130,17 +189,33 @@ export interface ScannedElement {
   /** True when the element sits inside an intentionally scrollable container
    *  (overflow-x: auto/scroll), so edge overflow is not automatically a bug. */
   inScrollContainer?: boolean;
+  /** True when a scrollable element is nested inside another scrollable container. */
+  nestedScroll?: boolean;
 }
 
 export interface LayoutSignal {
   kind:
     | 'overlap'
     | 'overflow-x'
+    | 'viewport-overflow'
+    | 'overflow-y-clipped'
     | 'clipped'
+    | 'fixed-sticky-conflict'
+    | 'container-inconsistency'
     | 'misaligned'
     | 'inconsistent-gap'
+    | 'excessive-whitespace'
+    | 'layout-shift-risk'
+    | 'nested-scroll-conflict'
     | 'fixed-width-risk'
+    | 'viewport-meta-restriction'
+    | 'oversized-media'
+    | 'nav-overflow'
+    | 'button-wrap-clip'
+    | 'fixed-position-risk'
+    | 'media-query-gap'
     | 'tiny-tap-target'
+    | 'crowded-targets'
     | 'small-text'
     | 'low-contrast'
     | 'missing-alt'
@@ -152,10 +227,40 @@ export interface LayoutSignal {
     | 'broken-image'
     | 'broken-link'
     | 'nested-interactive'
-    | 'aria-hidden-focusable';
+    | 'aria-hidden-focusable'
+    | 'keyboard-inaccessible'
+    | 'positive-tabindex'
+    | 'suspicious-aria'
+    | 'missing-input-description'
+    | 'empty-link-button'
+    | 'inconsistent-buttons'
+    | 'poor-readability'
+    | 'nav-complexity'
+    | 'visual-complexity'
+    | 'poor-hierarchy'
+    | 'oversized-image'
+    | 'missing-image-dimensions'
+    | 'excessive-dom'
+    | 'blocking-script'
+    | 'missing-lazy-load'
+    | 'expensive-effects';
   selector: string;
   detail: string;
   metric?: string;
+}
+
+export interface ScanTelemetry {
+  domNodeCount: number;
+  maxDomDepth: number;
+  blockingHeadScripts: number;
+  imagesCount: number;
+  imagesMissingDimensions: number;
+  imagesMissingLazyLoad: number;
+  oversizedImagesCount: number;
+  expensiveEffectsCount: number;
+  unreadableStylesheets: number;
+  responsiveMediaRules: number;
+  whitespaceAnomalies: number;
 }
 
 export interface ResponsiveSignal {
@@ -192,6 +297,7 @@ export interface WebsiteAnalysis {
   crawlSummary?: CrawlSummary;
   auditCategories?: IssueCategory[];
   performance: PerformanceSummary;
+  telemetry?: ScanTelemetry;
 }
 
 export interface ScanResponse {
@@ -208,6 +314,7 @@ export interface PageEvidence {
   responsive: ResponsiveSignal;
   performance: PerformanceSummary;
   clutter?: { selector: string; reason: string }[];
+  telemetry?: ScanTelemetry;
 }
 
 export interface PerformanceSummary {
